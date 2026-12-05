@@ -1,12 +1,18 @@
 import os
+import stat
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from bitcoin_wallet import (
+    decrypt_private_key,
+    encrypt_private_key,
+    load_private_key,
     public_key_from_private_key,
     public_key_to_address,
+    save_private_key,
 )
 
 
@@ -40,6 +46,45 @@ class TestBitcoinWallet(unittest.TestCase):
         public_key = public_key_from_private_key(private_key)
         address = public_key_to_address(public_key, testnet=True)
         self.assertTrue(address.startswith("m") or address.startswith("n"))
+
+    def test_encrypt_decrypt_roundtrip(self):
+        private_key = (1).to_bytes(32, "big")
+        data = encrypt_private_key(private_key, "correct horse battery staple")
+        self.assertEqual(
+            decrypt_private_key(data, "correct horse battery staple"), private_key
+        )
+        # The plaintext key must not appear anywhere in the payload.
+        self.assertNotIn(private_key.hex(), str(data))
+        self.assertNotIn("00000000000000000000000000000001", str(data))
+
+    def test_encrypt_wrong_password_fails(self):
+        private_key = (1).to_bytes(32, "big")
+        data = encrypt_private_key(private_key, "right-password")
+        with self.assertRaises(ValueError):
+            decrypt_private_key(data, "wrong-password")
+
+    def test_encrypt_tampered_token_fails(self):
+        private_key = (1).to_bytes(32, "big")
+        data = encrypt_private_key(private_key, "password")
+        tampered = dict(data)
+        token = tampered["token"]
+        tampered["token"] = ("A" if token[0] != "A" else "B") + token[1:]
+        with self.assertRaises(ValueError):
+            decrypt_private_key(tampered, "password")
+
+    def test_encrypt_empty_password_rejected(self):
+        with self.assertRaises(ValueError):
+            encrypt_private_key((1).to_bytes(32, "big"), "")
+
+    def test_save_load_encrypted_file_is_0600(self):
+        private_key = (1).to_bytes(32, "big")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "wallet.key")
+            save_private_key(private_key, path, "password")
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            self.assertEqual(load_private_key(path, "password"), private_key)
+            with self.assertRaises(ValueError):
+                load_private_key(path, "wrong-password")
 
 
 if __name__ == "__main__":
