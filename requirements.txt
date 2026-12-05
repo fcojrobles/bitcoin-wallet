@@ -1,0 +1,5 @@
+base58
+ecdsa
+# Optional, only needed on systems where hashlib lacks RIPEMD-160
+# (e.g. OpenSSL 3 builds): uncomment the next line.
+# pycryptodome
