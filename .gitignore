@@ -1,0 +1,8 @@
+# Private keys - never commit these
+*.key
+wallet.key
+private_key.txt
+private*.txt
+
+__pycache__/
+*.pyc
