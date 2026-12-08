@@ -12,6 +12,7 @@ from bitcoin_wallet import (
     load_private_key,
     public_key_from_private_key,
     public_key_to_address,
+    public_key_to_segwit_address,
     save_private_key,
 )
 
@@ -46,6 +47,26 @@ class TestBitcoinWallet(unittest.TestCase):
         public_key = public_key_from_private_key(private_key)
         address = public_key_to_address(public_key, testnet=True)
         self.assertTrue(address.startswith("m") or address.startswith("n"))
+
+    def test_segwit_known_vector_private_key_1(self):
+        # BIP 173 example: HASH160 of the compressed generator point is
+        # 751e76e8199196d454941c45d1b3a323f1433bd6, giving bc1qw508...
+        private_key = (1).to_bytes(32, "big")
+        public_key = public_key_from_private_key(private_key, compressed=True)
+        self.assertEqual(
+            public_key_to_segwit_address(public_key),
+            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+        )
+        self.assertEqual(
+            public_key_to_segwit_address(public_key, testnet=True),
+            "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+        )
+
+    def test_segwit_requires_compressed_public_key(self):
+        private_key = (1).to_bytes(32, "big")
+        uncompressed = public_key_from_private_key(private_key, compressed=False)
+        with self.assertRaises(ValueError):
+            public_key_to_segwit_address(uncompressed)
 
     def test_encrypt_decrypt_roundtrip(self):
         private_key = (1).to_bytes(32, "big")

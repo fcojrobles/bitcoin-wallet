@@ -2,10 +2,12 @@
 
 Educational only. Do NOT use this for real funds.
 
-By default this script does NOT print the private key. Use
---save-private-key to save it encrypted (password-protected, 0600
-permissions) to a file, or --show-private-key if you explicitly want
-it on screen (it will end up in your terminal history).
+By default this script generates a modern SegWit bc1q... address
+(use --legacy for an old 1... address) and does NOT print the
+private key. Use --save-private-key to save it encrypted
+(password-protected, 0600 permissions) to a file, or
+--show-private-key if you explicitly want it on screen (it will end
+up in your terminal history).
 """
 
 import argparse
@@ -68,13 +70,79 @@ def public_key_from_private_key(private_key: bytes, compressed: bool = False) ->
     return b"\x04" + x + y
 
 
+def hash160(data: bytes) -> bytes:
+    """HASH160: RIPEMD-160(SHA-256(data))."""
+    return ripemd160(hashlib.sha256(data).digest())
+
+
 def public_key_to_address(public_key: bytes, testnet: bool = False) -> str:
-    """Convert a public key to a legacy P2PKH address."""
-    sha256_hash = hashlib.sha256(public_key).digest()
-    ripemd160_hash = ripemd160(sha256_hash)
-    network_byte = (b"\x6f" if testnet else b"\x00") + ripemd160_hash
+    """Convert a public key to a legacy P2PKH address (starts with 1...)."""
+    network_byte = (b"\x6f" if testnet else b"\x00") + hash160(public_key)
     checksum = hashlib.sha256(hashlib.sha256(network_byte).digest()).digest()[:4]
     return base58.b58encode(network_byte + checksum).decode()
+
+
+# --- Bech32 (BIP 173), for SegWit v0 addresses ---
+_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _bech32_polymod(values) -> int:
+    generator = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
+    chk = 1
+    for value in values:
+        top = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ value
+        for i in range(5):
+            if (top >> i) & 1:
+                chk ^= generator[i]
+    return chk
+
+
+def _bech32_hrp_expand(hrp: str):
+    return [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
+
+
+def _convertbits(data, frombits: int, tobits: int, pad: bool = True):
+    acc = 0
+    bits = 0
+    ret = []
+    maxv = (1 << tobits) - 1
+    for value in data:
+        acc = (acc << frombits) | value
+        bits += frombits
+        while bits >= tobits:
+            bits -= tobits
+            ret.append((acc >> bits) & maxv)
+    if pad:
+        if bits:
+            ret.append((acc << (tobits - bits)) & maxv)
+    elif bits >= frombits or ((acc << (tobits - bits)) & maxv):
+        return None
+    return ret
+
+
+def _bech32_encode(hrp: str, data) -> str:
+    values = _bech32_hrp_expand(hrp) + data
+    polymod = _bech32_polymod(values + [0, 0, 0, 0, 0, 0]) ^ 1
+    checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+    return hrp + "1" + "".join(_BECH32_CHARSET[d] for d in data + checksum)
+
+
+def public_key_to_segwit_address(public_key: bytes, testnet: bool = False) -> str:
+    """Convert a compressed public key to a SegWit P2WPKH address.
+
+    Mainnet addresses start with bc1q..., testnet with tb1q...
+    SegWit requires a compressed public key (33 bytes, 0x02/0x03).
+    """
+    if len(public_key) != 33 or public_key[0] not in (2, 3):
+        raise ValueError(
+            "SegWit P2WPKH requires a compressed public key "
+            "(33 bytes starting with 0x02 or 0x03)"
+        )
+    witness_program = hash160(public_key)  # 20 bytes
+    # Witness version 0, then the program converted from 8-bit to 5-bit.
+    data = [0] + _convertbits(witness_program, 8, 5)
+    return _bech32_encode("tb" if testnet else "bc", data)
 
 
 def _derive_fernet_key(password: str, salt: bytes):
@@ -169,9 +237,15 @@ def _prompt_password(confirm: bool = False) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compressed", action="store_true",
-                        help="use a compressed public key")
+                        help="use a compressed public key (legacy addresses only; "
+                             "SegWit always uses compressed)")
+    address_type = parser.add_mutually_exclusive_group()
+    address_type.add_argument("--segwit", action="store_true",
+                              help="SegWit P2WPKH address, bc1q... / tb1q... (default)")
+    address_type.add_argument("--legacy", action="store_true",
+                              help="legacy P2PKH address, 1... / m... or n...")
     parser.add_argument("--testnet", action="store_true",
-                        help="generate a testnet address (starts with m/n)")
+                        help="generate a testnet address (tb1q..., or m/n for legacy)")
     parser.add_argument("--show-private-key", action="store_true",
                         help="print the private key (it will be in terminal history)")
     parser.add_argument("--save-private-key", metavar="PATH",
@@ -199,8 +273,15 @@ def main(argv=None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    public_key = public_key_from_private_key(private_key, compressed=args.compressed)
-    address = public_key_to_address(public_key, testnet=args.testnet)
+    if args.legacy:
+        public_key = public_key_from_private_key(
+            private_key, compressed=args.compressed
+        )
+        address = public_key_to_address(public_key, testnet=args.testnet)
+    else:
+        # SegWit is the default, and it requires a compressed public key.
+        public_key = public_key_from_private_key(private_key, compressed=True)
+        address = public_key_to_segwit_address(public_key, testnet=args.testnet)
 
     print(f"Public Key: {public_key.hex()}")
     print(f"Wallet Address: {address}")
