@@ -7,14 +7,26 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from bitcoin_wallet import (
+    decrypt_mnemonic,
     decrypt_private_key,
+    derive_hd_private_key,
+    encrypt_mnemonic,
     encrypt_private_key,
+    generate_mnemonic,
+    hd_derivation_path,
+    load_mnemonic,
     load_private_key,
+    mnemonic_to_address,
+    mnemonic_to_seed,
     public_key_from_private_key,
     public_key_to_address,
     public_key_to_segwit_address,
+    save_mnemonic,
     save_private_key,
+    validate_mnemonic,
 )
+
+ABANDON = "abandon " * 11 + "about"
 
 
 class TestBitcoinWallet(unittest.TestCase):
@@ -106,6 +118,70 @@ class TestBitcoinWallet(unittest.TestCase):
             self.assertEqual(load_private_key(path, "password"), private_key)
             with self.assertRaises(ValueError):
                 load_private_key(path, "wrong-password")
+
+    def test_bip39_seed_known_vector(self):
+        # Official BIP 39 test vector, passphrase "TREZOR".
+        seed = mnemonic_to_seed(ABANDON, passphrase="TREZOR")
+        self.assertEqual(
+            seed.hex(),
+            "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e5349553"
+            "1f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04",
+        )
+
+    def test_hd_segwit_first_address_known_vector(self):
+        # abandon...about, no passphrase, m/84'/0'/0'/0/0
+        self.assertEqual(
+            mnemonic_to_address(ABANDON),
+            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+        )
+        self.assertTrue(
+            mnemonic_to_address(ABANDON, testnet=True).startswith("tb1q")
+        )
+        self.assertTrue(mnemonic_to_address(ABANDON, legacy=True).startswith("1"))
+
+    def test_hd_indexes_and_passphrase_differ(self):
+        first = mnemonic_to_address(ABANDON, index=0)
+        second = mnemonic_to_address(ABANDON, index=1)
+        with_passphrase = mnemonic_to_address(ABANDON, passphrase="secret")
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, with_passphrase)
+        # Restoring the same words gives the same address every time.
+        self.assertEqual(first, mnemonic_to_address(ABANDON, index=0))
+
+    def test_hd_derivation_paths(self):
+        self.assertEqual(hd_derivation_path(0), "m/84'/0'/0'/0/0")
+        self.assertEqual(
+            hd_derivation_path(5, testnet=True, legacy=True), "m/44'/1'/0'/0/5"
+        )
+        seed = mnemonic_to_seed(ABANDON)
+        self.assertEqual(len(derive_hd_private_key(seed, "m/84'/0'/0'/0/0")), 32)
+        with self.assertRaises(ValueError):
+            derive_hd_private_key(seed, "84'/0'")
+        with self.assertRaises(ValueError):
+            hd_derivation_path(-1)
+
+    def test_invalid_mnemonic_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_mnemonic("abandon " * 12)  # bad checksum
+        with self.assertRaises(ValueError):
+            validate_mnemonic("not real words at all")
+
+    def test_generate_mnemonic_word_counts(self):
+        self.assertEqual(len(generate_mnemonic().split()), 12)
+        self.assertEqual(len(generate_mnemonic(strength=256).split()), 24)
+        validate_mnemonic(generate_mnemonic())
+
+    def test_encrypt_mnemonic_roundtrip_and_file(self):
+        data = encrypt_mnemonic(ABANDON, "password")
+        self.assertEqual(decrypt_mnemonic(data, "password"), ABANDON)
+        self.assertNotIn("abandon", str(data))
+        with self.assertRaises(ValueError):
+            decrypt_mnemonic(data, "wrong-password")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "wallet.key")
+            save_mnemonic(ABANDON, path, "password")
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            self.assertEqual(load_mnemonic(path, "password"), ABANDON)
 
 
 if __name__ == "__main__":

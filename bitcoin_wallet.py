@@ -16,10 +16,12 @@ import base58
 import ecdsa
 import getpass
 import hashlib
+import hmac
 import json
 import os
 import stat
 import sys
+import unicodedata
 
 # PBKDF2 settings (OWASP recommendation for PBKDF2-HMAC-SHA256).
 _PBKDF2_ITERATIONS = 600_000
@@ -145,6 +147,113 @@ def public_key_to_segwit_address(public_key: bytes, testnet: bool = False) -> st
     return _bech32_encode("tb" if testnet else "bc", data)
 
 
+# --- BIP 39 mnemonic + BIP 32 / BIP 84 HD derivation ---
+_SECP256K1_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+_HARDENED = 0x80000000
+
+
+def generate_mnemonic(strength: int = 128) -> str:
+    """Generate a new BIP 39 mnemonic. 128 bits = 12 words, 256 = 24."""
+    from mnemonic import Mnemonic
+
+    return Mnemonic("english").generate(strength=strength)
+
+
+def validate_mnemonic(mnemonic_phrase: str) -> str:
+    """Normalise and validate a mnemonic, returning the cleaned phrase."""
+    from mnemonic import Mnemonic
+
+    phrase = " ".join(mnemonic_phrase.strip().lower().split())
+    if not Mnemonic("english").check(phrase):
+        raise ValueError("invalid mnemonic (check the words and their order)")
+    return phrase
+
+
+def mnemonic_to_seed(mnemonic_phrase: str, passphrase: str = "") -> bytes:
+    """BIP 39 seed: PBKDF2-HMAC-SHA512, 2048 iterations, 64-byte output."""
+    phrase = validate_mnemonic(mnemonic_phrase)
+    password = unicodedata.normalize("NFKD", phrase).encode()
+    salt = unicodedata.normalize("NFKD", "mnemonic" + passphrase).encode()
+    return hashlib.pbkdf2_hmac("sha512", password, salt, 2048, dklen=64)
+
+
+def _hd_master(seed: bytes):
+    digest = hmac.new(b"Bitcoin seed", seed, hashlib.sha512).digest()
+    private_key, chain_code = digest[:32], digest[32:]
+    if not (1 <= int.from_bytes(private_key, "big") < _SECP256K1_ORDER):
+        raise ValueError("invalid HD master key (try a different seed)")
+    return private_key, chain_code
+
+
+def _hd_child(private_key: bytes, chain_code: bytes, index: int):
+    if index >= _HARDENED:
+        data = b"\x00" + private_key + index.to_bytes(4, "big")
+    else:
+        data = (
+            public_key_from_private_key(private_key, compressed=True)
+            + index.to_bytes(4, "big")
+        )
+    digest = hmac.new(chain_code, data, hashlib.sha512).digest()
+    tweak = int.from_bytes(digest[:32], "big")
+    if tweak >= _SECP256K1_ORDER:
+        raise ValueError("invalid HD child key (try the next index)")
+    child = (tweak + int.from_bytes(private_key, "big")) % _SECP256K1_ORDER
+    if child == 0:
+        raise ValueError("invalid HD child key (try the next index)")
+    return child.to_bytes(32, "big"), digest[32:]
+
+
+def derive_hd_private_key(seed: bytes, path: str) -> bytes:
+    """Derive a private key from a BIP 39 seed at a path like m/84'/0'/0'/0/0.
+
+    A trailing ' or h means hardened derivation.
+    """
+    parts = path.strip().split("/")
+    if not parts or parts[0] != "m":
+        raise ValueError(f"derivation path must start with 'm': {path!r}")
+    private_key, chain_code = _hd_master(seed)
+    for part in parts[1:]:
+        hardened = part.endswith(("'", "h", "H"))
+        number = part[:-1] if hardened else part
+        if not number.isdigit():
+            raise ValueError(f"invalid derivation path component: {part!r}")
+        index = int(number)
+        if index >= _HARDENED:
+            raise ValueError(f"derivation index too large: {part!r}")
+        private_key, chain_code = _hd_child(
+            private_key, chain_code, index + _HARDENED if hardened else index
+        )
+    return private_key
+
+
+def hd_derivation_path(
+    index: int = 0, testnet: bool = False, legacy: bool = False
+) -> str:
+    """Standard path: BIP 84 SegWit m/84'/coin'/0'/0/index (BIP 44 for legacy)."""
+    if index < 0 or index >= _HARDENED:
+        raise ValueError("address index must be between 0 and 2147483647")
+    purpose = 44 if legacy else 84
+    coin_type = 1 if testnet else 0
+    return f"m/{purpose}'/{coin_type}'/0'/0/{index}"
+
+
+def mnemonic_to_address(
+    mnemonic_phrase: str,
+    index: int = 0,
+    testnet: bool = False,
+    legacy: bool = False,
+    passphrase: str = "",
+) -> str:
+    """Derive one address from a mnemonic at the standard HD path."""
+    seed = mnemonic_to_seed(mnemonic_phrase, passphrase=passphrase)
+    path = hd_derivation_path(index=index, testnet=testnet, legacy=legacy)
+    private_key = derive_hd_private_key(seed, path)
+    public_key = public_key_from_private_key(private_key, compressed=True)
+    if legacy:
+        return public_key_to_address(public_key, testnet=testnet)
+    return public_key_to_segwit_address(public_key, testnet=testnet)
+
+
 def _derive_fernet_key(password: str, salt: bytes):
     """Derive a Fernet key from a password with PBKDF2-HMAC-SHA256."""
     from cryptography.fernet import Fernet
@@ -160,18 +269,13 @@ def _derive_fernet_key(password: str, salt: bytes):
     return Fernet(base64.urlsafe_b64encode(kdf.derive(password.encode())))
 
 
-def encrypt_private_key(private_key: bytes, password: str) -> dict:
-    """Encrypt a private key. Returns a JSON-serialisable dict.
-
-    Uses a fresh random salt and Fernet (AES-128-CBC + HMAC-SHA256,
-    authenticated). A wrong password or tampered file fails to decrypt.
-    """
+def _encrypt_text(plaintext: str, password: str, format_name: str) -> dict:
     if not password:
         raise ValueError("password must not be empty")
     salt = os.urandom(_SALT_SIZE)
-    token = _derive_fernet_key(password, salt).encrypt(private_key.hex().encode())
+    token = _derive_fernet_key(password, salt).encrypt(plaintext.encode())
     return {
-        "format": "bitcoin-wallet-encrypted-v1",
+        "format": format_name,
         "kdf": "pbkdf2-sha256",
         "iterations": _PBKDF2_ITERATIONS,
         "salt": base64.b64encode(salt).decode(),
@@ -179,8 +283,7 @@ def encrypt_private_key(private_key: bytes, password: str) -> dict:
     }
 
 
-def decrypt_private_key(data: dict, password: str) -> bytes:
-    """Decrypt a dict produced by encrypt_private_key."""
+def _decrypt_text(data: dict, password: str) -> str:
     from cryptography.fernet import InvalidToken
 
     try:
@@ -189,13 +292,46 @@ def decrypt_private_key(data: dict, password: str) -> bytes:
     except (KeyError, ValueError, TypeError) as exc:
         raise ValueError("not a valid encrypted wallet file") from exc
     try:
-        plaintext = _derive_fernet_key(password, salt).decrypt(token)
+        return _derive_fernet_key(password, salt).decrypt(token).decode()
     except InvalidToken as exc:
         raise ValueError("wrong password or corrupted wallet file") from exc
+
+
+def encrypt_private_key(private_key: bytes, password: str) -> dict:
+    """Encrypt a private key. Returns a JSON-serialisable dict.
+
+    Uses a fresh random salt and Fernet (AES-128-CBC + HMAC-SHA256,
+    authenticated). A wrong password or tampered file fails to decrypt.
+    """
+    return _encrypt_text(
+        private_key.hex(), password, "bitcoin-wallet-encrypted-v1"
+    )
+
+
+def decrypt_private_key(data: dict, password: str) -> bytes:
+    """Decrypt a dict produced by encrypt_private_key."""
     try:
-        return bytes.fromhex(plaintext.decode())
+        return bytes.fromhex(_decrypt_text(data, password))
     except ValueError as exc:
+        # Re-raise wrong-password/corrupt errors unchanged; only a
+        # non-hex plaintext gets the generic message.
+        if "wrong password" in str(exc) or "not a valid" in str(exc):
+            raise
         raise ValueError("corrupted wallet file") from exc
+
+
+def encrypt_mnemonic(mnemonic_phrase: str, password: str) -> dict:
+    """Encrypt a validated mnemonic phrase for saving to a file."""
+    return _encrypt_text(
+        validate_mnemonic(mnemonic_phrase),
+        password,
+        "bitcoin-wallet-encrypted-mnemonic-v1",
+    )
+
+
+def decrypt_mnemonic(data: dict, password: str) -> str:
+    """Decrypt a dict produced by encrypt_mnemonic."""
+    return validate_mnemonic(_decrypt_text(data, password))
 
 
 def _write_0600(path: str, content: bytes) -> None:
@@ -222,6 +358,19 @@ def load_private_key(path: str, password: str) -> bytes:
     return decrypt_private_key(data, password)
 
 
+def save_mnemonic(mnemonic_phrase: str, path: str, password: str) -> None:
+    """Save a mnemonic encrypted with password to path (0600)."""
+    payload = encrypt_mnemonic(mnemonic_phrase, password)
+    _write_0600(path, json.dumps(payload, indent=2).encode())
+
+
+def load_mnemonic(path: str, password: str) -> str:
+    """Load and decrypt a mnemonic saved by save_mnemonic."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return decrypt_mnemonic(data, password)
+
+
 def _prompt_password(confirm: bool = False) -> str:
     """Prompt for a password without echoing it. Empty is rejected."""
     password = getpass.getpass("Wallet password: ")
@@ -234,11 +383,12 @@ def _prompt_password(confirm: bool = False) -> str:
     return password
 
 
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compressed", action="store_true",
-                        help="use a compressed public key (legacy addresses only; "
-                             "SegWit always uses compressed)")
+                        help="use a compressed public key (legacy single-key only; "
+                             "SegWit and HD always use compressed)")
     address_type = parser.add_mutually_exclusive_group()
     address_type.add_argument("--segwit", action="store_true",
                               help="SegWit P2WPKH address, bc1q... / tb1q... (default)")
@@ -253,20 +403,103 @@ def main(argv=None) -> int:
     parser.add_argument("--load-private-key", metavar="PATH",
                         help="load an encrypted private key from PATH (password prompted) "
                              "and show its address, instead of generating a new one")
+    mnemonic_mode = parser.add_mutually_exclusive_group()
+    mnemonic_mode.add_argument("--new-mnemonic", action="store_true",
+                               help="create a new HD wallet: generate and show a "
+                                    "12-word BIP 39 mnemonic (write it down offline)")
+    mnemonic_mode.add_argument("--restore-mnemonic", action="store_true",
+                               help="restore an HD wallet from a mnemonic (prompted, hidden)")
+    mnemonic_mode.add_argument("--load-mnemonic", metavar="PATH",
+                               help="load an encrypted mnemonic from PATH and show its addresses")
+    parser.add_argument("--save-mnemonic", metavar="PATH",
+                        help="save the mnemonic ENCRYPTED to PATH (0600, password prompted); "
+                             "use with --new-mnemonic or --restore-mnemonic")
+    parser.add_argument("--words", type=int, choices=(12, 24), default=12,
+                        help="mnemonic length for --new-mnemonic (default 12)")
+    parser.add_argument("--index", type=int, default=0,
+                        help="first HD address index (default 0)")
+    parser.add_argument("--count", type=int, default=1,
+                        help="how many HD addresses to show (default 1, max 20)")
+    parser.add_argument("--use-passphrase", action="store_true",
+                        help="prompt for an optional BIP 39 passphrase "
+                             "(a different passphrase = a different wallet)")
     args = parser.parse_args(argv)
 
+    if args.count < 1 or args.count > 20:
+        print("Error: --count must be between 1 and 20", file=sys.stderr)
+        return 2
     if args.save_private_key and args.load_private_key:
         print("Choose either --save-private-key or --load-private-key, not both.",
               file=sys.stderr)
         return 2
-    if args.load_private_key and args.show_private_key:
-        # Allowed: decrypt, then show. Warn below as usual.
-        pass
+    hd_mode = bool(args.new_mnemonic or args.restore_mnemonic or args.load_mnemonic)
+    if hd_mode and (args.save_private_key or args.load_private_key):
+        print("HD mnemonic mode saves with --save-mnemonic, not --save-private-key.",
+              file=sys.stderr)
+        return 2
+    if args.save_mnemonic and not (args.new_mnemonic or args.restore_mnemonic):
+        print("--save-mnemonic needs --new-mnemonic or --restore-mnemonic.",
+              file=sys.stderr)
+        return 2
 
     try:
+        if hd_mode:
+            if args.new_mnemonic:
+                mnemonic_phrase = generate_mnemonic(
+                    strength=256 if args.words == 24 else 128
+                )
+                print("WARNING: write these words down offline, in order. "
+                      "Anyone with them can spend these funds, and they "
+                      "will be in your terminal history.", file=sys.stderr)
+                print(f"Mnemonic: {mnemonic_phrase}")
+            elif args.restore_mnemonic:
+                mnemonic_phrase = validate_mnemonic(
+                    getpass.getpass("Mnemonic (12 or 24 words): ")
+                )
+            else:
+                mnemonic_phrase = load_mnemonic(
+                    args.load_mnemonic, _prompt_password()
+                )
+            passphrase = (
+                getpass.getpass("BIP 39 passphrase: ") if args.use_passphrase else ""
+            )
+            seed = mnemonic_to_seed(mnemonic_phrase, passphrase=passphrase)
+            for offset in range(args.count):
+                index = args.index + offset
+                path = hd_derivation_path(
+                    index=index, testnet=args.testnet, legacy=args.legacy
+                )
+                private_key = derive_hd_private_key(seed, path)
+                public_key = public_key_from_private_key(
+                    private_key, compressed=True
+                )
+                address = (
+                    public_key_to_address(public_key, testnet=args.testnet)
+                    if args.legacy
+                    else public_key_to_segwit_address(
+                        public_key, testnet=args.testnet
+                    )
+                )
+                print(f"[{index}] {path}  {address}")
+                if args.show_private_key:
+                    print("WARNING: private key shown below will be in "
+                          "terminal history.", file=sys.stderr)
+                    print(f"[{index}] Private Key: {private_key.hex()}")
+            if args.save_mnemonic:
+                save_mnemonic(
+                    mnemonic_phrase, args.save_mnemonic,
+                    _prompt_password(confirm=True),
+                )
+                print(f"Mnemonic saved ENCRYPTED to {args.save_mnemonic} "
+                      "(0600 permissions).")
+                print("If you lose that password, the file cannot be "
+                      "decrypted -- your written words are the backup.")
+            return 0
+
         if args.load_private_key:
-            password = _prompt_password()
-            private_key = load_private_key(args.load_private_key, password)
+            private_key = load_private_key(
+                args.load_private_key, _prompt_password()
+            )
         else:
             private_key = generate_private_key()
     except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
@@ -279,7 +512,6 @@ def main(argv=None) -> int:
         )
         address = public_key_to_address(public_key, testnet=args.testnet)
     else:
-        # SegWit is the default, and it requires a compressed public key.
         public_key = public_key_from_private_key(private_key, compressed=True)
         address = public_key_to_segwit_address(public_key, testnet=args.testnet)
 
@@ -288,8 +520,10 @@ def main(argv=None) -> int:
 
     if args.save_private_key:
         try:
-            password = _prompt_password(confirm=True)
-            save_private_key(private_key, args.save_private_key, password)
+            save_private_key(
+                private_key, args.save_private_key,
+                _prompt_password(confirm=True),
+            )
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
@@ -304,8 +538,10 @@ def main(argv=None) -> int:
         print(f"Private Key: {private_key.hex()}")
     elif not args.load_private_key:
         print("Private key was NOT printed or saved, so this address is unusable "
-              "unless you re-run with --save-private-key or --show-private-key.")
-        print("Example: python bitcoin_wallet.py --save-private-key wallet.key")
+              "unless you re-run with --save-private-key, --show-private-key, "
+              "or --new-mnemonic.")
+        print("Example: python bitcoin_wallet.py --new-mnemonic "
+              "--save-mnemonic wallet.key --count 5")
 
     return 0
 

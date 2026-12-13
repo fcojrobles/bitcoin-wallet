@@ -10,7 +10,38 @@ A simple Bitcoin wallet, written in Python.
 pip install -r requirements.txt
 ```
 
-## Usage
+## HD wallet (BIP 39 mnemonic) — recommended
+
+```bash
+# Create a new wallet: shows a 12-word mnemonic (write it down
+# offline, in order -- anyone with the words can spend the funds)
+# and the first SegWit address, m/84'/0'/0'/0/0
+python bitcoin_wallet.py --new-mnemonic
+
+# 24 words, show 5 addresses, and save the mnemonic ENCRYPTED
+python bitcoin_wallet.py --new-mnemonic --words 24 --count 5 \
+    --save-mnemonic wallet.key
+
+# Restore from your words (prompted, hidden input)
+python bitcoin_wallet.py --restore-mnemonic --count 5
+
+# Load the encrypted mnemonic file instead of typing the words
+python bitcoin_wallet.py --load-mnemonic wallet.key --count 5
+
+# Testnet HD addresses (tb1q..., path m/84'/1'/0'/0/index)
+python bitcoin_wallet.py --restore-mnemonic --testnet
+
+# Optional BIP 39 passphrase (a different passphrase is a
+# completely different wallet -- do not forget it)
+python bitcoin_wallet.py --restore-mnemonic --use-passphrase
+```
+
+HD derivation is BIP 32 with the standard BIP 84 SegWit path
+`m/84'/0'/0'/0/index` (coin type `1'` on testnet). With `--legacy`
+it uses the BIP 44 path `m/44'/...` and `1...` addresses instead.
+`--index N` starts at address N, `--count N` shows up to 20.
+
+## Single-key mode
 
 ```bash
 # Generate a modern SegWit address (bc1q...), without printing
@@ -37,20 +68,20 @@ python bitcoin_wallet.py --load-private-key wallet.key
 python bitcoin_wallet.py --show-private-key
 ```
 
-By default the private key is neither printed nor saved, so the
-generated address is unusable unless you re-run with
-`--save-private-key` or `--show-private-key`.
+By default a single private key is neither printed nor saved, so
+that address is unusable unless you re-run with
+`--save-private-key`, `--show-private-key`, or `--new-mnemonic`.
 
 SegWit: P2WPKH addresses are bech32 (BIP 173) encoding of witness
 version 0 plus HASH160 of the compressed public key. Mainnet starts
-with `bc1q...`, testnet with `tb1q...`. SegWit transactions are
-cheaper than legacy ones, which is why it's now the default here.
-Legacy P2PKH (`1...`) is still available with `--legacy`.
+with `bc1q...`, testnet with `tb1q...`.
 
 Encryption: PBKDF2-HMAC-SHA256 (600,000 iterations, random 16-byte
-salt) derives a key from your password, which encrypts the key with
-Fernet (AES-128-CBC + HMAC-SHA256, authenticated). A wrong password
-or tampered file fails to decrypt.
+salt) derives a key from your password, which encrypts the key or
+mnemonic with Fernet (AES-128-CBC + HMAC-SHA256, authenticated).
+A wrong password or tampered file fails to decrypt. The written
+mnemonic words are the real backup; the encrypted file is just
+convenience.
 
 ## Tests
 
@@ -58,11 +89,11 @@ or tampered file fails to decrypt.
 python -m unittest discover -s tests -v
 ```
 
-The tests check address generation against known vectors for
-private key `1`: legacy uncompressed
-`1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm`, legacy compressed
+The tests check known vectors: private key `1` legacy
+`1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm` / compressed
 `1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH`, SegWit
-`bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4` (testnet
-`tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx`), plus
-encrypt/decrypt round-trips, wrong-password rejection, and tamper
-detection.
+`bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4`, the official BIP 39
+seed vector for `abandon` x11 + `about` with passphrase `TREZOR`,
+and its first HD SegWit address
+`bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu`, plus
+encrypt/decrypt round-trips and wrong-password rejection.
