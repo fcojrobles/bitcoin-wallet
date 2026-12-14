@@ -41,6 +41,26 @@ HD derivation is BIP 32 with the standard BIP 84 SegWit path
 it uses the BIP 44 path `m/44'/...` and `1...` addresses instead.
 `--index N` starts at address N, `--count N` shows up to 20.
 
+## Balance check
+
+```bash
+# Check any address, no keys needed (testnet is auto-detected
+# from tb1.../m.../n... prefixes)
+python bitcoin_wallet.py --balance bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu
+
+# Check the balances of your HD addresses, with a total
+python bitcoin_wallet.py --load-mnemonic wallet.key --count 5 --check-balance
+python bitcoin_wallet.py --restore-mnemonic --testnet --check-balance
+```
+
+Balances come from the public mempool.space API
+(`GET /api/address/<address>`, testnet under `/testnet/api`):
+confirmed balance is funded minus spent in `chain_stats`, pending
+is the same for `mempool_stats`. Only the address is sent, never a
+private key or mnemonic -- but note the privacy trade-off:
+mempool.space and your network can see which addresses you ask
+about, and checking several HD addresses together links them.
+
 ## Single-key mode
 
 ```bash
@@ -96,4 +116,6 @@ The tests check known vectors: private key `1` legacy
 seed vector for `abandon` x11 + `about` with passphrase `TREZOR`,
 and its first HD SegWit address
 `bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu`, plus
-encrypt/decrypt round-trips and wrong-password rejection.
+encrypt/decrypt round-trips, wrong-password rejection, and
+balance parsing / API handling with a mocked HTTP response
+(no network in tests).

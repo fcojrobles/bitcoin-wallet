@@ -19,9 +19,13 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import stat
 import sys
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 
 # PBKDF2 settings (OWASP recommendation for PBKDF2-HMAC-SHA256).
 _PBKDF2_ITERATIONS = 600_000
@@ -254,6 +258,79 @@ def mnemonic_to_address(
     return public_key_to_segwit_address(public_key, testnet=testnet)
 
 
+# --- Balance check via mempool.space (read-only, no keys sent) ---
+_ADDRESS_RE = re.compile(r"^[a-zA-Z0-9]{26,62}$")
+
+
+def is_testnet_address(address: str) -> bool:
+    return address.startswith(("tb1", "m", "n", "2"))
+
+
+def parse_address_balance(data: dict) -> dict:
+    """Turn a mempool.space /address response into balance figures (sats)."""
+    try:
+        chain = data["chain_stats"]
+        mempool = data["mempool_stats"]
+        confirmed = int(chain["funded_txo_sum"]) - int(chain["spent_txo_sum"])
+        pending = int(mempool["funded_txo_sum"]) - int(mempool["spent_txo_sum"])
+        return {
+            "address": data.get("address", ""),
+            "confirmed_sats": confirmed,
+            "pending_sats": pending,
+            "total_sats": confirmed + pending,
+            "tx_count": int(chain["tx_count"]) + int(mempool["tx_count"]),
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("unexpected response from balance API") from exc
+
+
+def fetch_address_balance(address: str, testnet=None, timeout: int = 10) -> dict:
+    """Fetch an address balance from mempool.space.
+
+    Only the address is sent -- never a private key or mnemonic.
+    Note the privacy trade-off: mempool.space (and your network)
+    can see which address you asked about.
+    """
+    address = address.strip()
+    if not _ADDRESS_RE.match(address):
+        raise ValueError(f"that does not look like a Bitcoin address: {address!r}")
+    if testnet is None:
+        testnet = is_testnet_address(address)
+    base = "https://mempool.space/testnet/api" if testnet else "https://mempool.space/api"
+    url = f"{base}/address/{urllib.parse.quote(address, safe='')}"
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "bitcoin-wallet (educational)"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            raise ValueError("balance API rejected that address (invalid?)") from exc
+        if exc.code == 429:
+            raise ValueError("balance API rate limit hit, try again shortly") from exc
+        raise ValueError(f"balance API error: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise ValueError(f"could not reach balance API: {exc}") from exc
+    return parse_address_balance(data)
+
+
+def format_sats(sats: int) -> str:
+    sign = "-" if sats < 0 else ""
+    sats = abs(sats)
+    return f"{sign}{sats / 100_000_000:.8f} BTC ({sign}{sats:,} sats)"
+
+
+def print_balance(address: str, testnet=None) -> dict:
+    balance = fetch_address_balance(address, testnet=testnet)
+    print(f"  Confirmed: {format_sats(balance['confirmed_sats'])}")
+    if balance["pending_sats"]:
+        print(f"  Pending:   {format_sats(balance['pending_sats'])}")
+        print(f"  Total:     {format_sats(balance['total_sats'])}")
+    print(f"  Transactions: {balance['tx_count']}")
+    return balance
+
+
 def _derive_fernet_key(password: str, salt: bytes):
     """Derive a Fernet key from a password with PBKDF2-HMAC-SHA256."""
     from cryptography.fernet import Fernet
@@ -420,6 +497,12 @@ def main(argv=None) -> int:
                         help="first HD address index (default 0)")
     parser.add_argument("--count", type=int, default=1,
                         help="how many HD addresses to show (default 1, max 20)")
+    parser.add_argument("--balance", metavar="ADDRESS",
+                        help="check the balance of any address (read-only, "
+                             "via mempool.space; no keys needed)")
+    parser.add_argument("--check-balance", action="store_true",
+                        help="also check the balance of the address(es) shown "
+                             "(via mempool.space; reveals the address to it)")
     parser.add_argument("--use-passphrase", action="store_true",
                         help="prompt for an optional BIP 39 passphrase "
                              "(a different passphrase = a different wallet)")
@@ -432,6 +515,18 @@ def main(argv=None) -> int:
         print("Choose either --save-private-key or --load-private-key, not both.",
               file=sys.stderr)
         return 2
+    if args.balance:
+        if args.save_private_key or args.load_private_key or args.save_mnemonic:
+            print("--balance is read-only and cannot be combined with saving/loading keys.",
+                  file=sys.stderr)
+            return 2
+        print(f"Wallet Address: {args.balance.strip()}")
+        try:
+            print_balance(args.balance, testnet=True if args.testnet else None)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
     hd_mode = bool(args.new_mnemonic or args.restore_mnemonic or args.load_mnemonic)
     if hd_mode and (args.save_private_key or args.load_private_key):
         print("HD mnemonic mode saves with --save-mnemonic, not --save-private-key.",
@@ -464,6 +559,7 @@ def main(argv=None) -> int:
                 getpass.getpass("BIP 39 passphrase: ") if args.use_passphrase else ""
             )
             seed = mnemonic_to_seed(mnemonic_phrase, passphrase=passphrase)
+            total_sats = 0
             for offset in range(args.count):
                 index = args.index + offset
                 path = hd_derivation_path(
@@ -481,10 +577,20 @@ def main(argv=None) -> int:
                     )
                 )
                 print(f"[{index}] {path}  {address}")
+                if args.check_balance:
+                    try:
+                        total_sats += print_balance(
+                            address, testnet=args.testnet
+                        )["total_sats"]
+                    except ValueError as exc:
+                        print(f"  Balance check failed: {exc}", file=sys.stderr)
                 if args.show_private_key:
                     print("WARNING: private key shown below will be in "
                           "terminal history.", file=sys.stderr)
                     print(f"[{index}] Private Key: {private_key.hex()}")
+            if args.check_balance and args.count > 1:
+                print(f"Total across {args.count} addresses: "
+                      f"{format_sats(total_sats)}")
             if args.save_mnemonic:
                 save_mnemonic(
                     mnemonic_phrase, args.save_mnemonic,
@@ -517,6 +623,12 @@ def main(argv=None) -> int:
 
     print(f"Public Key: {public_key.hex()}")
     print(f"Wallet Address: {address}")
+    if args.check_balance:
+        try:
+            print_balance(address, testnet=args.testnet)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
 
     if args.save_private_key:
         try:
