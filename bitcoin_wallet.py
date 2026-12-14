@@ -23,6 +23,7 @@ import re
 import stat
 import sys
 import unicodedata
+from decimal import Decimal, InvalidOperation
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -331,6 +332,55 @@ def print_balance(address: str, testnet=None) -> dict:
     return balance
 
 
+# --- Receive QR codes (BIP 21 payment URIs) ---
+def bip21_uri(address: str, amount_btc=None, label=None, message=None) -> str:
+    """Build a BIP 21 bitcoin: payment URI for an address."""
+    address = address.strip()
+    if not _ADDRESS_RE.match(address):
+        raise ValueError(f"that does not look like a Bitcoin address: {address!r}")
+    params = []
+    if amount_btc is not None:
+        try:
+            amount = Decimal(str(amount_btc))
+        except InvalidOperation as exc:
+            raise ValueError(f"invalid amount: {amount_btc!r}") from exc
+        if amount <= 0:
+            raise ValueError("amount must be greater than 0")
+        if amount > 21_000_000:
+            raise ValueError("amount cannot exceed 21,000,000 BTC")
+        if -amount.as_tuple().exponent > 8:
+            raise ValueError("amount can have at most 8 decimal places (1 satoshi)")
+        params.append(("amount", format(amount.normalize(), "f")))
+    if label:
+        params.append(("label", label))
+    if message:
+        params.append(("message", message))
+    uri = f"bitcoin:{address}"
+    if params:
+        uri += "?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    return uri
+
+
+def show_receive_qr(address: str, amount_btc=None, label=None, message=None,
+                    qr_file=None) -> str:
+    """Print a terminal QR code for receiving, optionally save an image.
+
+    Returns the BIP 21 URI encoded in the QR code.
+    """
+    import segno
+
+    uri = bip21_uri(address, amount_btc=amount_btc, label=label, message=message)
+    print(f"Payment URI: {uri}")
+    segno.make(uri, error="m").terminal(compact=True)
+    if qr_file:
+        lower = qr_file.lower()
+        if not lower.endswith((".png", ".svg")):
+            raise ValueError("QR file must end in .png or .svg")
+        segno.make(uri, error="m").save(qr_file, scale=8, border=2)
+        print(f"QR code saved to {qr_file}")
+    return uri
+
+
 def _derive_fernet_key(password: str, salt: bytes):
     """Derive a Fernet key from a password with PBKDF2-HMAC-SHA256."""
     from cryptography.fernet import Fernet
@@ -503,11 +553,36 @@ def main(argv=None) -> int:
     parser.add_argument("--check-balance", action="store_true",
                         help="also check the balance of the address(es) shown "
                              "(via mempool.space; reveals the address to it)")
+    parser.add_argument("--receive", metavar="ADDRESS",
+                        help="show a receive QR code for any address "
+                             "(read-only, no keys needed)")
+    parser.add_argument("--qr", action="store_true",
+                        help="show a terminal QR code to receive to the "
+                             "address(es) shown")
+    parser.add_argument("--qr-file", metavar="PATH",
+                        help="also save the receive QR code as a .png or .svg file "
+                             "(with --count > 1, -<index> is added to the name)")
+    parser.add_argument("--amount", metavar="BTC",
+                        help="requested amount in BTC for the QR code, e.g. 0.001")
+    parser.add_argument("--label", metavar="TEXT",
+                        help="label for the QR payment request")
+    parser.add_argument("--message", metavar="TEXT",
+                        help="message for the QR payment request")
     parser.add_argument("--use-passphrase", action="store_true",
                         help="prompt for an optional BIP 39 passphrase "
                              "(a different passphrase = a different wallet)")
     args = parser.parse_args(argv)
 
+    if args.amount is not None or args.qr_file:
+        try:
+            # Validate amount/extension before generating any keys.
+            bip21_uri("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+                      amount_btc=args.amount)
+            if args.qr_file and not args.qr_file.lower().endswith((".png", ".svg")):
+                raise ValueError("QR file must end in .png or .svg")
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
     if args.count < 1 or args.count > 20:
         print("Error: --count must be between 1 and 20", file=sys.stderr)
         return 2
@@ -515,14 +590,23 @@ def main(argv=None) -> int:
         print("Choose either --save-private-key or --load-private-key, not both.",
               file=sys.stderr)
         return 2
-    if args.balance:
-        if args.save_private_key or args.load_private_key or args.save_mnemonic:
-            print("--balance is read-only and cannot be combined with saving/loading keys.",
-                  file=sys.stderr)
+    if args.balance or args.receive:
+        if args.balance and args.receive:
+            print("Choose either --balance or --receive, not both.", file=sys.stderr)
             return 2
-        print(f"Wallet Address: {args.balance.strip()}")
+        if args.save_private_key or args.load_private_key or args.save_mnemonic:
+            print("--balance/--receive are read-only and cannot be combined "
+                  "with saving/loading keys.", file=sys.stderr)
+            return 2
+        address = (args.balance or args.receive).strip()
+        print(f"Wallet Address: {address}")
         try:
-            print_balance(args.balance, testnet=True if args.testnet else None)
+            if args.balance:
+                print_balance(address, testnet=True if args.testnet else None)
+            if args.receive or args.qr or args.qr_file:
+                show_receive_qr(address, amount_btc=args.amount,
+                                label=args.label, message=args.message,
+                                qr_file=args.qr_file)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
@@ -577,6 +661,14 @@ def main(argv=None) -> int:
                     )
                 )
                 print(f"[{index}] {path}  {address}")
+                if args.qr or args.qr_file:
+                    qr_file = args.qr_file
+                    if qr_file and args.count > 1:
+                        stem, dot, ext = qr_file.rpartition(".")
+                        qr_file = f"{stem}-{index}.{ext}" if dot else f"{qr_file}-{index}"
+                    show_receive_qr(address, amount_btc=args.amount,
+                                    label=args.label, message=args.message,
+                                    qr_file=qr_file)
                 if args.check_balance:
                     try:
                         total_sats += print_balance(
@@ -626,6 +718,14 @@ def main(argv=None) -> int:
     if args.check_balance:
         try:
             print_balance(address, testnet=args.testnet)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    if args.qr or args.qr_file:
+        try:
+            show_receive_qr(address, amount_btc=args.amount,
+                            label=args.label, message=args.message,
+                            qr_file=args.qr_file)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1

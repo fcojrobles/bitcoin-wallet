@@ -41,6 +41,27 @@ HD derivation is BIP 32 with the standard BIP 84 SegWit path
 it uses the BIP 44 path `m/44'/...` and `1...` addresses instead.
 `--index N` starts at address N, `--count N` shows up to 20.
 
+## Receive QR code
+
+```bash
+# QR code for any address, no keys needed
+python bitcoin_wallet.py --receive bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu
+
+# Request a specific amount, with a label, and save a PNG to share
+python bitcoin_wallet.py --receive bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu \
+    --amount 0.001 --label "Coffee" --qr-file receive.png
+
+# QR for your HD address (with --count > 1, files get -<index> added)
+python bitcoin_wallet.py --load-mnemonic wallet.key --qr --qr-file receive.svg
+```
+
+The QR code encodes a BIP 21 payment URI
+(`bitcoin:<address>?amount=...&label=...`), so a phone wallet that
+scans it pre-fills the address and amount. Amounts are in BTC, up
+to 8 decimal places. Terminal QR uses block characters; saved
+files can be `.png` or `.svg`. Always check the address and amount
+on the sending wallet before paying -- a QR code is just text.
+
 ## Balance check
 
 ```bash
@@ -118,4 +139,4 @@ and its first HD SegWit address
 `bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu`, plus
 encrypt/decrypt round-trips, wrong-password rejection, and
 balance parsing / API handling with a mocked HTTP response
-(no network in tests).
+(no network in tests), and BIP 21 URI / QR file generation.
