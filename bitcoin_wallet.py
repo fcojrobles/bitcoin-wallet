@@ -18,6 +18,7 @@ import getpass
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import stat
@@ -286,15 +287,7 @@ def parse_address_balance(data: dict) -> dict:
         raise ValueError("unexpected response from balance API") from exc
 
 
-def _mempool_get_json(address: str, suffix: str, testnet=None,
-                      timeout: int = 10, what: str = "balance"):
-    address = address.strip()
-    if not _ADDRESS_RE.match(address):
-        raise ValueError(f"that does not look like a Bitcoin address: {address!r}")
-    if testnet is None:
-        testnet = is_testnet_address(address)
-    base = "https://mempool.space/testnet/api" if testnet else "https://mempool.space/api"
-    url = f"{base}/address/{urllib.parse.quote(address, safe='')}{suffix}"
+def _get_json(url: str, timeout: int = 10, what: str = "balance"):
     request = urllib.request.Request(
         url, headers={"User-Agent": "bitcoin-wallet (educational)"}
     )
@@ -309,6 +302,18 @@ def _mempool_get_json(address: str, suffix: str, testnet=None,
         raise ValueError(f"{what} API error: HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise ValueError(f"could not reach {what} API: {exc}") from exc
+
+
+def _mempool_get_json(address: str, suffix: str, testnet=None,
+                      timeout: int = 10, what: str = "balance"):
+    address = address.strip()
+    if not _ADDRESS_RE.match(address):
+        raise ValueError(f"that does not look like a Bitcoin address: {address!r}")
+    if testnet is None:
+        testnet = is_testnet_address(address)
+    base = "https://mempool.space/testnet/api" if testnet else "https://mempool.space/api"
+    url = f"{base}/address/{urllib.parse.quote(address, safe='')}{suffix}"
+    return _get_json(url, timeout=timeout, what=what)
 
 
 def fetch_address_balance(address: str, testnet=None, timeout: int = 10) -> dict:
@@ -422,6 +427,74 @@ def print_history(address: str, testnet=None, limit: int = 10) -> list:
             line += f"  (tx fee {row['fee_sats']:,} sats)"
         print(line)
     return rows
+
+
+# --- Fee estimator via mempool.space ---
+def parse_recommended_fees(data: dict) -> dict:
+    """Turn a mempool.space /v1/fees/recommended response into rates."""
+    try:
+        return {
+            "fastest": float(data["fastestFee"]),
+            "half_hour": float(data["halfHourFee"]),
+            "hour": float(data["hourFee"]),
+            "economy": float(data["economyFee"]),
+            "minimum": float(data["minimumFee"]),
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("unexpected response from fee API") from exc
+
+
+def fetch_recommended_fees(testnet: bool = False, timeout: int = 10) -> dict:
+    """Fetch recommended fee rates (sat/vB) from mempool.space."""
+    base = "https://mempool.space/testnet/api" if testnet else "https://mempool.space/api"
+    data = _get_json(f"{base}/v1/fees/recommended", timeout=timeout, what="fee")
+    return parse_recommended_fees(data)
+
+
+def estimate_tx_vbytes(inputs: int = 1, outputs: int = 2) -> int:
+    """Estimated size of a SegWit P2WPKH transaction, in vbytes.
+
+    About 10.5 vB overhead + 68 vB per input + 31 vB per output,
+    so a typical 1-input, 2-output send (payment + change) is 141 vB.
+    """
+    if inputs < 1 or outputs < 1:
+        raise ValueError("a transaction needs at least 1 input and 1 output")
+    return math.ceil(10.5 + 68 * inputs + 31 * outputs)
+
+
+def estimate_fee_sats(rate_sat_vb: float, vbytes: int) -> int:
+    """Fee in sats for a transaction of vbytes at rate_sat_vb."""
+    if rate_sat_vb < 0 or vbytes < 1:
+        raise ValueError("fee rate and size must be positive")
+    return math.ceil(rate_sat_vb * vbytes - 1e-9)
+
+
+def _format_rate(rate: float) -> str:
+    return f"{rate:g}"
+
+
+def print_fees(testnet: bool = False, vbytes=None,
+               inputs: int = 1, outputs: int = 2) -> dict:
+    fees = fetch_recommended_fees(testnet=testnet)
+    if vbytes is None:
+        vbytes = estimate_tx_vbytes(inputs=inputs, outputs=outputs)
+        size_note = f"a typical {vbytes} vB send ({inputs} input(s), {outputs} output(s))"
+    else:
+        size_note = f"a {vbytes} vB transaction"
+    network = "testnet" if testnet else "mainnet"
+    print(f"Recommended fees (mempool.space, {network}), "
+          f"estimated cost for {size_note}:")
+    for label, key in (("Fastest (~10 min)", "fastest"),
+                       ("Half hour", "half_hour"),
+                       ("Hour", "hour"),
+                       ("Economy", "economy"),
+                       ("Minimum (relay)", "minimum")):
+        rate = fees[key]
+        print(f"  {label}: {_format_rate(rate)} sat/vB "
+              f"-- est. {estimate_fee_sats(rate, vbytes):,} sats")
+    print("  Fees change with mempool demand; this is an estimate, "
+          "not a quote.")
+    return fees
 
 
 # --- Receive QR codes (BIP 21 payment URIs) ---
@@ -654,6 +727,17 @@ def main(argv=None) -> int:
                              "reveals the address to it)")
     parser.add_argument("--history-limit", type=int, default=10,
                         help="how many transactions to show (default 10, max 50)")
+    parser.add_argument("--fees", action="store_true",
+                        help="show recommended fee rates from mempool.space "
+                             "with the estimated cost of a typical send")
+    parser.add_argument("--inputs", type=int, default=1,
+                        help="inputs for the fee estimate (default 1)")
+    parser.add_argument("--outputs", type=int, default=2,
+                        help="outputs for the fee estimate (default 2: "
+                             "payment + change)")
+    parser.add_argument("--vbytes", type=int,
+                        help="transaction size in vbytes for the fee "
+                             "estimate, instead of --inputs/--outputs")
     parser.add_argument("--receive", metavar="ADDRESS",
                         help="show a receive QR code for any address "
                              "(read-only, no keys needed)")
@@ -684,6 +768,13 @@ def main(argv=None) -> int:
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
+    if not (1 <= args.inputs <= 100) or not (1 <= args.outputs <= 100):
+        print("Error: --inputs and --outputs must be between 1 and 100",
+              file=sys.stderr)
+        return 2
+    if args.vbytes is not None and not (50 <= args.vbytes <= 100_000):
+        print("Error: --vbytes must be between 50 and 100000", file=sys.stderr)
+        return 2
     if args.history_limit < 1 or args.history_limit > 50:
         print("Error: --history-limit must be between 1 and 50", file=sys.stderr)
         return 2
@@ -713,6 +804,9 @@ def main(argv=None) -> int:
                 print_history(address,
                               testnet=True if args.testnet else None,
                               limit=args.history_limit)
+            if args.fees:
+                print_fees(testnet=args.testnet, vbytes=args.vbytes,
+                           inputs=args.inputs, outputs=args.outputs)
             if args.receive or args.qr or args.qr_file:
                 show_receive_qr(address, amount_btc=args.amount,
                                 label=args.label, message=args.message,
@@ -722,6 +816,17 @@ def main(argv=None) -> int:
             return 1
         return 0
     hd_mode = bool(args.new_mnemonic or args.restore_mnemonic or args.load_mnemonic)
+    if (args.fees and not hd_mode and not args.load_private_key
+            and not args.save_private_key and not args.show_private_key
+            and not args.qr and not args.qr_file
+            and not args.check_balance and not args.show_history):
+        try:
+            print_fees(testnet=args.testnet, vbytes=args.vbytes,
+                       inputs=args.inputs, outputs=args.outputs)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if hd_mode and (args.save_private_key or args.load_private_key):
         print("HD mnemonic mode saves with --save-mnemonic, not --save-private-key.",
               file=sys.stderr)
@@ -799,6 +904,12 @@ def main(argv=None) -> int:
             if args.check_balance and args.count > 1:
                 print(f"Total across {args.count} addresses: "
                       f"{format_sats(total_sats)}")
+            if args.fees:
+                try:
+                    print_fees(testnet=args.testnet, vbytes=args.vbytes,
+                               inputs=args.inputs, outputs=args.outputs)
+                except ValueError as exc:
+                    print(f"  Fee check failed: {exc}", file=sys.stderr)
             if args.save_mnemonic:
                 save_mnemonic(
                     mnemonic_phrase, args.save_mnemonic,
@@ -853,6 +964,13 @@ def main(argv=None) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
 
+    if args.fees:
+        try:
+            print_fees(testnet=args.testnet, vbytes=args.vbytes,
+                       inputs=args.inputs, outputs=args.outputs)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
     if args.save_private_key:
         try:
             save_private_key(
