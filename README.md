@@ -106,6 +106,27 @@ with the same privacy trade-off as the balance check: only the
 address is sent, but mempool.space can see which address you asked
 about.
 
+## Fee estimator
+
+```bash
+# Recommended fee rates, with the estimated cost of a typical send
+python bitcoin_wallet.py --fees
+
+# A send spending 3 inputs (e.g. consolidating), or an exact size
+python bitcoin_wallet.py --fees --inputs 3
+python bitcoin_wallet.py --fees --vbytes 250
+python bitcoin_wallet.py --fees --testnet
+```
+
+Rates come from mempool.space (`GET /api/v1/fees/recommended`):
+fastest (~next block), half hour, hour, economy, and the minimum
+relay rate, in sat/vB. The estimated cost assumes a SegWit P2WPKH
+transaction -- about 10.5 vB overhead + 68 vB per input + 31 vB
+per output, so a typical 1-input, 2-output send (payment + change)
+is 141 vB. Fees move with mempool demand, so treat this as an
+estimate of what a send would cost right now, not a quote. This
+wallet cannot send yet; the estimator is for planning.
+
 ## Single-key mode
 
 ```bash
@@ -162,6 +183,6 @@ seed vector for `abandon` x11 + `about` with passphrase `TREZOR`,
 and its first HD SegWit address
 `bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu`, plus
 encrypt/decrypt round-trips, wrong-password rejection, and
-balance and transaction-history parsing / API handling with a
+balance, transaction-history, and fee parsing / API handling with a
 mocked HTTP response
 (no network in tests), and BIP 21 URI / QR file generation.

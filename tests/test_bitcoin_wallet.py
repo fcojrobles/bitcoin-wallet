@@ -14,11 +14,15 @@ from bitcoin_wallet import (
     bip21_uri,
     decrypt_mnemonic,
     fetch_address_balance,
+    estimate_fee_sats,
+    estimate_tx_vbytes,
     fetch_address_history,
+    fetch_recommended_fees,
     format_sats,
     is_testnet_address,
     parse_address_balance,
     parse_address_txs,
+    parse_recommended_fees,
     decrypt_private_key,
     derive_hd_private_key,
     encrypt_mnemonic,
@@ -313,6 +317,47 @@ class TestBitcoinWallet(unittest.TestCase):
             "/testnet/api/address/tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx/txs"))
         with self.assertRaises(ValueError):
             fetch_address_history("not an address!!")
+
+
+    def test_fee_estimator(self):
+        fees = parse_recommended_fees({
+            "fastestFee": 12, "halfHourFee": 8, "hourFee": 5,
+            "economyFee": 3, "minimumFee": 1,
+        })
+        self.assertEqual(fees["fastest"], 12)
+        self.assertEqual(fees["minimum"], 1)
+        with self.assertRaises(ValueError):
+            parse_recommended_fees({"fastestFee": 12})
+        # Typical SegWit send: 1 input, payment + change.
+        self.assertEqual(estimate_tx_vbytes(1, 2), 141)
+        self.assertEqual(estimate_tx_vbytes(1, 1), 110)
+        self.assertEqual(estimate_tx_vbytes(3, 1), 246)
+        with self.assertRaises(ValueError):
+            estimate_tx_vbytes(0, 2)
+        self.assertEqual(estimate_fee_sats(2, 141), 282)
+        self.assertEqual(estimate_fee_sats(1.5, 141), 212)  # rounds up
+        self.assertEqual(estimate_fee_sats(0, 141), 0)
+
+    def test_fetch_recommended_fees_url(self):
+        captured = {}
+
+        class FakeResponse(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): self.close()
+
+        def fake_urlopen(request, timeout=None):
+            captured["url"] = request.full_url
+            return FakeResponse(json.dumps({
+                "fastestFee": 2, "halfHourFee": 1, "hourFee": 1,
+                "economyFee": 1, "minimumFee": 1,
+            }).encode())
+
+        with mock.patch("bitcoin_wallet.urllib.request.urlopen", fake_urlopen):
+            fees = fetch_recommended_fees(testnet=True)
+        self.assertEqual(fees["fastest"], 2)
+        self.assertEqual(
+            captured["url"],
+            "https://mempool.space/testnet/api/v1/fees/recommended")
 
 
     def test_bip21_uri(self):
