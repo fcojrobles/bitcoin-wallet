@@ -14,9 +14,11 @@ from bitcoin_wallet import (
     bip21_uri,
     decrypt_mnemonic,
     fetch_address_balance,
+    fetch_address_history,
     format_sats,
     is_testnet_address,
     parse_address_balance,
+    parse_address_txs,
     decrypt_private_key,
     derive_hd_private_key,
     encrypt_mnemonic,
@@ -254,6 +256,64 @@ class TestBitcoinWallet(unittest.TestCase):
         with mock.patch("bitcoin_wallet.urllib.request.urlopen", http_400):
             with self.assertRaises(ValueError):
                 fetch_address_balance("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")
+
+    def test_parse_address_txs(self):
+        address = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+        other = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+        data = [
+            {  # received 100,000 sats
+                "txid": "a" * 64, "fee": 500,
+                "vin": [{"prevout": {"scriptpubkey_address": other, "value": 100500}}],
+                "vout": [{"scriptpubkey_address": address, "value": 100000}],
+                "status": {"confirmed": True, "block_height": 900000,
+                           "block_time": 1765000000},
+            },
+            {  # spent 100,000, got 39,000 change back: net -61,000
+                "txid": "b" * 64, "fee": 1000,
+                "vin": [{"prevout": {"scriptpubkey_address": address, "value": 100000}}],
+                "vout": [{"scriptpubkey_address": other, "value": 60000},
+                         {"scriptpubkey_address": address, "value": 39000}],
+                "status": {"confirmed": False},
+            },
+            {  # coinbase-style input has no prevout
+                "txid": "c" * 64, "fee": 0,
+                "vin": [{"is_coinbase": True, "prevout": None}],
+                "vout": [{"scriptpubkey_address": address, "value": 312500000}],
+                "status": {"confirmed": True, "block_height": 1,
+                           "block_time": 1231006505},
+            },
+        ]
+        rows = parse_address_txs(address, data)
+        self.assertEqual([r["net_sats"] for r in rows],
+                         [100000, -61000, 312500000])
+        self.assertTrue(rows[0]["confirmed"])
+        self.assertFalse(rows[1]["confirmed"])
+        self.assertEqual(rows[1]["fee_sats"], 1000)
+        self.assertEqual(len(parse_address_txs(address, data, limit=2)), 2)
+        with self.assertRaises(ValueError):
+            parse_address_txs(address, {"nope": True})
+
+    def test_fetch_address_history_uses_txs_endpoint(self):
+        captured = {}
+
+        class FakeResponse(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): self.close()
+
+        def fake_urlopen(request, timeout=None):
+            captured["url"] = request.full_url
+            return FakeResponse(b"[]")
+
+        with mock.patch("bitcoin_wallet.urllib.request.urlopen", fake_urlopen):
+            rows = fetch_address_history(
+                "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", limit=5
+            )
+        self.assertEqual(rows, [])
+        self.assertTrue(captured["url"].endswith(
+            "/testnet/api/address/tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx/txs"))
+        with self.assertRaises(ValueError):
+            fetch_address_history("not an address!!")
+
 
     def test_bip21_uri(self):
         address = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"

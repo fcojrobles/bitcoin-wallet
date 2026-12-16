@@ -23,6 +23,7 @@ import re
 import stat
 import sys
 import unicodedata
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import urllib.error
 import urllib.parse
@@ -285,6 +286,31 @@ def parse_address_balance(data: dict) -> dict:
         raise ValueError("unexpected response from balance API") from exc
 
 
+def _mempool_get_json(address: str, suffix: str, testnet=None,
+                      timeout: int = 10, what: str = "balance"):
+    address = address.strip()
+    if not _ADDRESS_RE.match(address):
+        raise ValueError(f"that does not look like a Bitcoin address: {address!r}")
+    if testnet is None:
+        testnet = is_testnet_address(address)
+    base = "https://mempool.space/testnet/api" if testnet else "https://mempool.space/api"
+    url = f"{base}/address/{urllib.parse.quote(address, safe='')}{suffix}"
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "bitcoin-wallet (educational)"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            raise ValueError(f"{what} API rejected that address (invalid?)") from exc
+        if exc.code == 429:
+            raise ValueError(f"{what} API rate limit hit, try again shortly") from exc
+        raise ValueError(f"{what} API error: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise ValueError(f"could not reach {what} API: {exc}") from exc
+
+
 def fetch_address_balance(address: str, testnet=None, timeout: int = 10) -> dict:
     """Fetch an address balance from mempool.space.
 
@@ -292,28 +318,59 @@ def fetch_address_balance(address: str, testnet=None, timeout: int = 10) -> dict
     Note the privacy trade-off: mempool.space (and your network)
     can see which address you asked about.
     """
-    address = address.strip()
-    if not _ADDRESS_RE.match(address):
-        raise ValueError(f"that does not look like a Bitcoin address: {address!r}")
-    if testnet is None:
-        testnet = is_testnet_address(address)
-    base = "https://mempool.space/testnet/api" if testnet else "https://mempool.space/api"
-    url = f"{base}/address/{urllib.parse.quote(address, safe='')}"
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "bitcoin-wallet (educational)"}
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = json.load(response)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 400:
-            raise ValueError("balance API rejected that address (invalid?)") from exc
-        if exc.code == 429:
-            raise ValueError("balance API rate limit hit, try again shortly") from exc
-        raise ValueError(f"balance API error: HTTP {exc.code}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise ValueError(f"could not reach balance API: {exc}") from exc
+    data = _mempool_get_json(address, "", testnet=testnet,
+                             timeout=timeout, what="balance")
     return parse_address_balance(data)
+
+
+def parse_address_txs(address: str, data, limit: int = 10) -> list:
+    """Turn a mempool.space /address/<addr>/txs response into history rows.
+
+    Each row's net_sats is what the address gained (received minus
+    spent) in that transaction, so a spend with change back to the
+    same address shows the true amount that left.
+    """
+    if not isinstance(data, list):
+        raise ValueError("unexpected response from history API")
+    rows = []
+    for tx in data[:limit]:
+        try:
+            received = sum(
+                int(out["value"]) for out in tx.get("vout", [])
+                if out.get("scriptpubkey_address") == address
+            )
+            spent = 0
+            for txin in tx.get("vin", []):
+                prevout = txin.get("prevout") or {}
+                if prevout.get("scriptpubkey_address") == address:
+                    spent += int(prevout["value"])
+            status = tx.get("status") or {}
+            rows.append({
+                "txid": tx["txid"],
+                "confirmed": bool(status.get("confirmed")),
+                "block_height": status.get("block_height"),
+                "block_time": status.get("block_time"),
+                "received_sats": received,
+                "spent_sats": spent,
+                "net_sats": received - spent,
+                "fee_sats": int(tx.get("fee") or 0),
+            })
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("unexpected response from history API") from exc
+    return rows
+
+
+def fetch_address_history(address: str, testnet=None, limit: int = 10,
+                          timeout: int = 30) -> list:
+    """Fetch recent transactions for an address from mempool.space.
+
+    Same privacy trade-off as the balance check: only the address
+    is sent, but mempool.space can see which address you asked about.
+    """
+    address = address.strip()
+    data = _mempool_get_json(address, "/txs", testnet=testnet,
+                             timeout=timeout, what="history")
+    return parse_address_txs(address, data, limit=limit)
 
 
 def format_sats(sats: int) -> str:
@@ -330,6 +387,41 @@ def print_balance(address: str, testnet=None) -> dict:
         print(f"  Total:     {format_sats(balance['total_sats'])}")
     print(f"  Transactions: {balance['tx_count']}")
     return balance
+
+
+def format_signed_sats(sats: int) -> str:
+    sign = "+" if sats > 0 else ""
+    return f"{sign}{format_sats(sats)}"
+
+
+def print_history(address: str, testnet=None, limit: int = 10) -> list:
+    rows = fetch_address_history(address, testnet=testnet, limit=limit)
+    if not rows:
+        print("  No transactions yet.")
+        return rows
+    print(f"  Recent transactions (showing {len(rows)}):")
+    for row in rows:
+        if row["confirmed"] and row["block_time"]:
+            when = datetime.fromtimestamp(
+                row["block_time"], tz=timezone.utc
+            ).strftime("%Y-%m-%d %H:%M UTC")
+        else:
+            when = "pending"
+        net = row["net_sats"]
+        if net > 0:
+            direction = "received"
+        elif net < 0:
+            direction = "sent"
+        else:
+            direction = "self-transfer"
+        txid = row["txid"]
+        short = f"{txid[:8]}...{txid[-6:]}" if len(txid) > 16 else txid
+        line = (f"  {when}  {format_signed_sats(net)}  "
+                f"{direction}  {short}")
+        if row["spent_sats"] and row["fee_sats"]:
+            line += f"  (tx fee {row['fee_sats']:,} sats)"
+        print(line)
+    return rows
 
 
 # --- Receive QR codes (BIP 21 payment URIs) ---
@@ -553,6 +645,15 @@ def main(argv=None) -> int:
     parser.add_argument("--check-balance", action="store_true",
                         help="also check the balance of the address(es) shown "
                              "(via mempool.space; reveals the address to it)")
+    parser.add_argument("--history", metavar="ADDRESS",
+                        help="show recent transactions for any address "
+                             "(read-only, via mempool.space; no keys needed)")
+    parser.add_argument("--show-history", action="store_true",
+                        help="also show recent transactions for the "
+                             "address(es) shown (via mempool.space; "
+                             "reveals the address to it)")
+    parser.add_argument("--history-limit", type=int, default=10,
+                        help="how many transactions to show (default 10, max 50)")
     parser.add_argument("--receive", metavar="ADDRESS",
                         help="show a receive QR code for any address "
                              "(read-only, no keys needed)")
@@ -583,6 +684,9 @@ def main(argv=None) -> int:
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
+    if args.history_limit < 1 or args.history_limit > 50:
+        print("Error: --history-limit must be between 1 and 50", file=sys.stderr)
+        return 2
     if args.count < 1 or args.count > 20:
         print("Error: --count must be between 1 and 20", file=sys.stderr)
         return 2
@@ -590,19 +694,25 @@ def main(argv=None) -> int:
         print("Choose either --save-private-key or --load-private-key, not both.",
               file=sys.stderr)
         return 2
-    if args.balance or args.receive:
-        if args.balance and args.receive:
-            print("Choose either --balance or --receive, not both.", file=sys.stderr)
+    standalone = {a.strip() for a in (args.balance, args.receive, args.history) if a}
+    if standalone:
+        if len(standalone) > 1:
+            print("Use one address for --balance/--receive/--history.",
+                  file=sys.stderr)
             return 2
         if args.save_private_key or args.load_private_key or args.save_mnemonic:
-            print("--balance/--receive are read-only and cannot be combined "
-                  "with saving/loading keys.", file=sys.stderr)
+            print("--balance/--receive/--history are read-only and cannot be "
+                  "combined with saving/loading keys.", file=sys.stderr)
             return 2
-        address = (args.balance or args.receive).strip()
+        address = standalone.pop()
         print(f"Wallet Address: {address}")
         try:
             if args.balance:
                 print_balance(address, testnet=True if args.testnet else None)
+            if args.history or args.show_history:
+                print_history(address,
+                              testnet=True if args.testnet else None,
+                              limit=args.history_limit)
             if args.receive or args.qr or args.qr_file:
                 show_receive_qr(address, amount_btc=args.amount,
                                 label=args.label, message=args.message,
@@ -676,6 +786,12 @@ def main(argv=None) -> int:
                         )["total_sats"]
                     except ValueError as exc:
                         print(f"  Balance check failed: {exc}", file=sys.stderr)
+                if args.show_history:
+                    try:
+                        print_history(address, testnet=args.testnet,
+                                      limit=args.history_limit)
+                    except ValueError as exc:
+                        print(f"  History check failed: {exc}", file=sys.stderr)
                 if args.show_private_key:
                     print("WARNING: private key shown below will be in "
                           "terminal history.", file=sys.stderr)
@@ -718,6 +834,13 @@ def main(argv=None) -> int:
     if args.check_balance:
         try:
             print_balance(address, testnet=args.testnet)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    if args.show_history:
+        try:
+            print_history(address, testnet=args.testnet,
+                          limit=args.history_limit)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
