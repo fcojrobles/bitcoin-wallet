@@ -10,6 +10,25 @@ A simple Bitcoin wallet, written in Python.
 pip install -r requirements.txt
 ```
 
+## Project layout
+
+```
+bitcoin_wallet.py    entry point (usage unchanged)
+btcwallet/
+    keys.py          private/public keys, legacy + SegWit addresses
+    hd.py            BIP 39 mnemonics, BIP 32 HD derivation
+    storage.py       encrypted saving/loading of keys and mnemonics
+    mempool.py       balance, history, and fees via mempool.space
+    receive.py       BIP 21 payment URIs and QR codes
+    display.py       terminal formatting for balances/history/fees
+    cli.py           the command-line interface
+tests/               one test file per module
+```
+
+`python -m btcwallet` works too, and the public functions are
+re-exported from both `btcwallet` and `bitcoin_wallet`
+(e.g. `from btcwallet import mnemonic_to_address`).
+
 ## HD wallet (BIP 39 mnemonic) — recommended
 
 ```bash
