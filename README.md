@@ -82,6 +82,30 @@ private key or mnemonic -- but note the privacy trade-off:
 mempool.space and your network can see which addresses you ask
 about, and checking several HD addresses together links them.
 
+## Transaction history
+
+```bash
+# Recent transactions for any address, no keys needed
+python bitcoin_wallet.py --history bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu
+
+# Balance and history together, showing the last 5
+python bitcoin_wallet.py --balance bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu \
+    --show-history --history-limit 5
+
+# History for your HD addresses
+python bitcoin_wallet.py --load-mnemonic wallet.key --count 3 --show-history
+```
+
+Each line shows the date (UTC, or `pending` for unconfirmed), the
+net amount the address gained or lost in that transaction -- so a
+spend with change back to the same address shows the true amount
+that left -- the direction, a shortened txid, and the transaction
+fee when the address was an input. Data comes from mempool.space
+(`GET /api/address/<address>/txs`, most recent first, up to 50),
+with the same privacy trade-off as the balance check: only the
+address is sent, but mempool.space can see which address you asked
+about.
+
 ## Single-key mode
 
 ```bash
@@ -138,5 +162,6 @@ seed vector for `abandon` x11 + `about` with passphrase `TREZOR`,
 and its first HD SegWit address
 `bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu`, plus
 encrypt/decrypt round-trips, wrong-password rejection, and
-balance parsing / API handling with a mocked HTTP response
+balance and transaction-history parsing / API handling with a
+mocked HTTP response
 (no network in tests), and BIP 21 URI / QR file generation.
