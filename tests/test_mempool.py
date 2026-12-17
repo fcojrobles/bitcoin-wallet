@@ -20,9 +20,11 @@ from btcwallet.mempool import (
     estimate_tx_vbytes,
     fetch_address_balance,
     fetch_address_history,
+    fetch_address_utxos,
     fetch_recommended_fees,
     parse_address_balance,
     parse_address_txs,
+    parse_address_utxos,
     parse_recommended_fees,
 )
 
@@ -187,6 +189,47 @@ class TestMempool(unittest.TestCase):
         self.assertEqual(
             captured["url"],
             "https://mempool.space/testnet/api/v1/fees/recommended")
+
+    def test_parse_address_utxos(self):
+        data = [
+            {"txid": "a" * 64, "vout": 1, "value": 1973787,
+             "status": {"confirmed": True, "block_height": 2086944,
+                        "block_time": 1765000000}},
+            {"txid": "b" * 64, "vout": 0, "value": 294,
+             "status": {"confirmed": False}},
+        ]
+        rows = parse_address_utxos(data)
+        self.assertEqual(rows[0]["value_sats"], 1973787)
+        self.assertEqual(rows[0]["vout"], 1)
+        self.assertTrue(rows[0]["confirmed"])
+        self.assertEqual(rows[0]["block_height"], 2086944)
+        self.assertFalse(rows[1]["confirmed"])
+        self.assertIsNone(rows[1]["block_height"])
+        self.assertEqual(parse_address_utxos([]), [])
+        with self.assertRaises(ValueError):
+            parse_address_utxos({"nope": True})
+        with self.assertRaises(ValueError):
+            parse_address_utxos([{"txid": "a" * 64}])
+
+    def test_fetch_address_utxos_url(self):
+        captured = {}
+
+        class FakeResponse(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): self.close()
+
+        def fake_urlopen(request, timeout=None):
+            captured["url"] = request.full_url
+            return FakeResponse(b"[]")
+
+        with mock.patch("btcwallet.mempool.urllib.request.urlopen", fake_urlopen):
+            rows = fetch_address_utxos(
+                "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx")
+        self.assertEqual(rows, [])
+        self.assertTrue(captured["url"].endswith(
+            "/testnet/api/address/tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx/utxo"))
+        with self.assertRaises(ValueError):
+            fetch_address_utxos("not an address!!")
 
 
 if __name__ == "__main__":

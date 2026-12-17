@@ -1,4 +1,4 @@
-"""Terminal formatting for balances, history, and fees."""
+"""Terminal formatting for balances, history, UTXOs, and fees."""
 
 from datetime import datetime, timezone
 
@@ -7,6 +7,7 @@ from .mempool import (
     estimate_tx_vbytes,
     fetch_address_balance,
     fetch_address_history,
+    fetch_address_utxos,
     fetch_recommended_fees,
 )
 
@@ -88,3 +89,36 @@ def print_fees(testnet: bool = False, vbytes=None,
     print("  Fees change with mempool demand; this is an estimate, "
           "not a quote.")
     return fees
+
+
+def print_utxos(address: str, testnet=None, limit: int = 50) -> list:
+    """Print an address's unspent outputs, largest first."""
+    rows = fetch_address_utxos(address, testnet=testnet)
+    if not rows:
+        print("  No UTXOs (nothing unspent at this address).")
+        return rows
+    rows.sort(key=lambda row: row["value_sats"], reverse=True)
+    total = sum(row["value_sats"] for row in rows)
+    confirmed = sum(row["value_sats"] for row in rows if row["confirmed"])
+    print(f"  UTXOs: {len(rows)} totalling {format_sats(total)}")
+    if confirmed != total:
+        print(f"  Confirmed: {format_sats(confirmed)}")
+    for row in rows[:limit]:
+        if row["confirmed"] and row["block_time"]:
+            when = datetime.fromtimestamp(
+                row["block_time"], tz=timezone.utc
+            ).strftime("%Y-%m-%d")
+            if row["block_height"]:
+                when += f" (block {row['block_height']:,})"
+        else:
+            when = "pending"
+        txid = row["txid"]
+        short = f"{txid[:8]}...{txid[-6:]}" if len(txid) > 16 else txid
+        line = (f"  {format_sats(row['value_sats'])}  "
+                f"{short}:{row['vout']}  {when}")
+        if row["value_sats"] < 1000:
+            line += "  (small: spending it costs ~68 vB of fee)"
+        print(line)
+    if len(rows) > limit:
+        print(f"  ... and {len(rows) - limit} smaller UTXO(s) not shown")
+    return rows

@@ -15,7 +15,13 @@ import getpass
 import json
 import sys
 
-from .display import format_sats, print_balance, print_fees, print_history
+from .display import (
+    format_sats,
+    print_balance,
+    print_fees,
+    print_history,
+    print_utxos,
+)
 from .hd import (
     derive_hd_private_key,
     generate_mnemonic,
@@ -101,6 +107,14 @@ def main(argv=None) -> int:
                              "reveals the address to it)")
     parser.add_argument("--history-limit", type=int, default=10,
                         help="how many transactions to show (default 10, max 50)")
+    parser.add_argument("--utxos", metavar="ADDRESS",
+                        help="list the unspent outputs (UTXOs) of any "
+                             "address (read-only, via mempool.space; "
+                             "no keys needed)")
+    parser.add_argument("--show-utxos", action="store_true",
+                        help="also list the UTXOs of the address(es) "
+                             "shown (via mempool.space; reveals the "
+                             "address to it)")
     parser.add_argument("--fees", action="store_true",
                         help="show recommended fee rates from mempool.space "
                              "with the estimated cost of a typical send")
@@ -159,14 +173,15 @@ def main(argv=None) -> int:
         print("Choose either --save-private-key or --load-private-key, not both.",
               file=sys.stderr)
         return 2
-    standalone = {a.strip() for a in (args.balance, args.receive, args.history) if a}
+    standalone = {a.strip() for a in
+                  (args.balance, args.receive, args.history, args.utxos) if a}
     if standalone:
         if len(standalone) > 1:
-            print("Use one address for --balance/--receive/--history.",
+            print("Use one address for --balance/--receive/--history/--utxos.",
                   file=sys.stderr)
             return 2
         if args.save_private_key or args.load_private_key or args.save_mnemonic:
-            print("--balance/--receive/--history are read-only and cannot be "
+            print("--balance/--receive/--history/--utxos are read-only and cannot be "
                   "combined with saving/loading keys.", file=sys.stderr)
             return 2
         address = standalone.pop()
@@ -178,6 +193,8 @@ def main(argv=None) -> int:
                 print_history(address,
                               testnet=True if args.testnet else None,
                               limit=args.history_limit)
+            if args.utxos or args.show_utxos:
+                print_utxos(address, testnet=True if args.testnet else None)
             if args.fees:
                 print_fees(testnet=args.testnet, vbytes=args.vbytes,
                            inputs=args.inputs, outputs=args.outputs)
@@ -193,7 +210,8 @@ def main(argv=None) -> int:
     if (args.fees and not hd_mode and not args.load_private_key
             and not args.save_private_key and not args.show_private_key
             and not args.qr and not args.qr_file
-            and not args.check_balance and not args.show_history):
+            and not args.check_balance and not args.show_history
+            and not args.show_utxos):
         try:
             print_fees(testnet=args.testnet, vbytes=args.vbytes,
                        inputs=args.inputs, outputs=args.outputs)
@@ -271,6 +289,11 @@ def main(argv=None) -> int:
                                       limit=args.history_limit)
                     except ValueError as exc:
                         print(f"  History check failed: {exc}", file=sys.stderr)
+                if args.show_utxos:
+                    try:
+                        print_utxos(address, testnet=args.testnet)
+                    except ValueError as exc:
+                        print(f"  UTXO check failed: {exc}", file=sys.stderr)
                 if args.show_private_key:
                     print("WARNING: private key shown below will be in "
                           "terminal history.", file=sys.stderr)
@@ -326,6 +349,12 @@ def main(argv=None) -> int:
         try:
             print_history(address, testnet=args.testnet,
                           limit=args.history_limit)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    if args.show_utxos:
+        try:
+            print_utxos(address, testnet=args.testnet)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
