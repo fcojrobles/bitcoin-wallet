@@ -18,7 +18,7 @@ btcwallet/
     keys.py          private/public keys, legacy + SegWit addresses
     hd.py            BIP 39 mnemonics, BIP 32 HD derivation
     storage.py       encrypted saving/loading of keys and mnemonics
-    mempool.py       balance, history, and fees via mempool.space
+    mempool.py       balance, history, UTXOs, and fees via mempool.space
     receive.py       BIP 21 payment URIs and QR codes
     display.py       terminal formatting for balances/history/fees
     cli.py           the command-line interface
@@ -125,6 +125,29 @@ with the same privacy trade-off as the balance check: only the
 address is sent, but mempool.space can see which address you asked
 about.
 
+## UTXO list
+
+```bash
+# The unspent outputs ("coins") behind an address, largest first
+python bitcoin_wallet.py --utxos bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu
+
+# Balance, history, and UTXOs together
+python bitcoin_wallet.py --balance bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu \
+    --show-history --show-utxos
+
+# UTXOs for your HD addresses
+python bitcoin_wallet.py --load-mnemonic wallet.key --count 3 --show-utxos
+```
+
+Bitcoin has no account balances -- a balance is the sum of an
+address's unspent transaction outputs. Each line shows one coin:
+its value, the transaction and output index that created it
+(`txid:vout`, shortened), and when it confirmed (or `pending`).
+Small UTXOs under 1,000 sats are flagged, because spending one
+adds about 68 vB of fee to a transaction. Data comes from
+mempool.space (`GET /api/address/<address>/utxo`), with the same
+privacy trade-off as the balance check.
+
 ## Fee estimator
 
 ```bash
@@ -202,6 +225,6 @@ seed vector for `abandon` x11 + `about` with passphrase `TREZOR`,
 and its first HD SegWit address
 `bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu`, plus
 encrypt/decrypt round-trips, wrong-password rejection, and
-balance, transaction-history, and fee parsing / API handling with a
+balance, transaction-history, UTXO, and fee parsing / API handling with a
 mocked HTTP response
 (no network in tests), and BIP 21 URI / QR file generation.

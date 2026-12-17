@@ -1,5 +1,5 @@
 """Read-only chain data from mempool.space: balances,
-transaction history, and recommended fees.
+transaction history, UTXOs, and recommended fees.
 
 Only an address is ever sent -- never a private key or mnemonic.
 Note the privacy trade-off: mempool.space (and your network) can
@@ -162,3 +162,40 @@ def estimate_fee_sats(rate_sat_vb: float, vbytes: int) -> int:
     if rate_sat_vb < 0 or vbytes < 1:
         raise ValueError("fee rate and size must be positive")
     return math.ceil(rate_sat_vb * vbytes - 1e-9)
+
+
+def parse_address_utxos(data) -> list:
+    """Turn a mempool.space /address/<addr>/utxo response into rows.
+
+    Each row is one unspent output ("coin"): the transaction that
+    created it, its output index, its value in sats, and whether
+    the funding transaction is confirmed.
+    """
+    if not isinstance(data, list):
+        raise ValueError("unexpected response from UTXO API")
+    rows = []
+    for utxo in data:
+        try:
+            status = utxo.get("status") or {}
+            rows.append({
+                "txid": utxo["txid"],
+                "vout": int(utxo["vout"]),
+                "value_sats": int(utxo["value"]),
+                "confirmed": bool(status.get("confirmed")),
+                "block_height": status.get("block_height"),
+                "block_time": status.get("block_time"),
+            })
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("unexpected response from UTXO API") from exc
+    return rows
+
+
+def fetch_address_utxos(address: str, testnet=None, timeout: int = 30) -> list:
+    """Fetch the unspent outputs (UTXOs) of an address.
+
+    Same privacy trade-off as the balance check: only the address
+    is sent, but mempool.space can see which address you asked about.
+    """
+    data = _mempool_get_json(address.strip(), "/utxo", testnet=testnet,
+                             timeout=timeout, what="UTXO")
+    return parse_address_utxos(data)

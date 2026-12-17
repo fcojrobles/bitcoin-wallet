@@ -6,13 +6,20 @@ Modules:
     keys     private/public keys, legacy and SegWit addresses
     hd       BIP 39 mnemonics, BIP 32 HD derivation
     storage  encrypted saving/loading of keys and mnemonics
-    mempool  read-only balance, history, and fees via mempool.space
+    mempool  read-only balance, history, UTXOs, and fees via mempool.space
     receive  BIP 21 payment URIs and QR codes
     display  terminal formatting for balances, history, and fees
     cli      the command-line interface (main)
 """
 
-from .display import format_sats, format_signed_sats, print_balance, print_fees, print_history
+from .display import (
+    format_sats,
+    format_signed_sats,
+    print_balance,
+    print_fees,
+    print_history,
+    print_utxos,
+)
 from .hd import (
     derive_hd_private_key,
     generate_mnemonic,
@@ -35,9 +42,11 @@ from .mempool import (
     estimate_tx_vbytes,
     fetch_address_balance,
     fetch_address_history,
+    fetch_address_utxos,
     fetch_recommended_fees,
     parse_address_balance,
     parse_address_txs,
+    parse_address_utxos,
     parse_recommended_fees,
 )
 from .receive import bip21_uri, show_receive_qr
@@ -63,6 +72,7 @@ __all__ = [
     "estimate_tx_vbytes",
     "fetch_address_balance",
     "fetch_address_history",
+    "fetch_address_utxos",
     "fetch_recommended_fees",
     "format_sats",
     "format_signed_sats",
@@ -77,10 +87,12 @@ __all__ = [
     "mnemonic_to_seed",
     "parse_address_balance",
     "parse_address_txs",
+    "parse_address_utxos",
     "parse_recommended_fees",
     "print_balance",
     "print_fees",
     "print_history",
+    "print_utxos",
     "public_key_from_private_key",
     "public_key_to_address",
     "public_key_to_segwit_address",
