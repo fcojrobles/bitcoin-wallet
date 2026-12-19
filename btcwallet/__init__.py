@@ -8,6 +8,7 @@ Modules:
     storage  encrypted saving/loading of keys and mnemonics
     mempool  read-only balance, history, UTXOs, and fees via mempool.space
     receive  BIP 21 payment URIs and QR codes
+    signing  signed messages (prove address ownership)
     display  terminal formatting for balances, history, and fees
     cli      the command-line interface (main)
 """
@@ -50,6 +51,7 @@ from .mempool import (
     parse_recommended_fees,
 )
 from .receive import bip21_uri, show_receive_qr
+from .signing import message_digest, sign_message, verify_message
 from .storage import (
     decrypt_mnemonic,
     decrypt_private_key,
@@ -83,6 +85,7 @@ __all__ = [
     "is_testnet_address",
     "load_mnemonic",
     "load_private_key",
+    "message_digest",
     "mnemonic_to_address",
     "mnemonic_to_seed",
     "parse_address_balance",
@@ -100,5 +103,7 @@ __all__ = [
     "save_mnemonic",
     "save_private_key",
     "show_receive_qr",
+    "sign_message",
     "validate_mnemonic",
+    "verify_message",
 ]

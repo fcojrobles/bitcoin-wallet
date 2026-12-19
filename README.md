@@ -20,6 +20,7 @@ btcwallet/
     storage.py       encrypted saving/loading of keys and mnemonics
     mempool.py       balance, history, UTXOs, and fees via mempool.space
     receive.py       BIP 21 payment URIs and QR codes
+    signing.py       signed messages (prove address ownership)
     display.py       terminal formatting for balances/history/fees
     cli.py           the command-line interface
 tests/               one test file per module
@@ -168,6 +169,32 @@ per output, so a typical 1-input, 2-output send (payment + change)
 is 141 vB. Fees move with mempool demand, so treat this as an
 estimate of what a send would cost right now, not a quote. This
 wallet cannot send yet; the estimator is for planning.
+
+## Message signing
+
+Prove you control an address without moving any funds:
+
+```bash
+# Sign with your HD wallet (first address, or --index N)
+python bitcoin_wallet.py --load-mnemonic wallet.key \
+    --sign-message "I control this address"
+
+# Anyone can verify, no keys needed
+python bitcoin_wallet.py --verify-message "I control this address" \
+    --signature "J1rv5EvR..." --address bc1q...
+# Signature: VALID
+```
+
+This is the classic "Bitcoin Signed Message" format (magic prefix,
+double-SHA256, ECDSA with a recovery id, base64 signature) with
+BIP 137 header bytes, so signatures verify in other wallets for
+SegWit `bc1q...` and legacy `1...` addresses alike. Verification
+also accepts nested SegWit `3...` signatures. Signing needs a key
+you control (`--load-mnemonic`, `--restore-mnemonic`,
+`--new-mnemonic`, or `--load-private-key`) -- it refuses to sign
+with a throwaway generated key. Only sign messages you understand:
+a signature proves ownership, and some services treat it as
+authorisation.
 
 ## Single-key mode
 
