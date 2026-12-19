@@ -36,6 +36,7 @@ from .keys import (
     public_key_to_segwit_address,
 )
 from .receive import bip21_uri, show_receive_qr
+from .signing import sign_message, verify_message
 from .storage import (
     load_mnemonic,
     load_private_key,
@@ -141,6 +142,18 @@ def main(argv=None) -> int:
                         help="label for the QR payment request")
     parser.add_argument("--message", metavar="TEXT",
                         help="message for the QR payment request")
+    parser.add_argument("--sign-message", metavar="TEXT",
+                        help="sign TEXT with the key shown (HD or "
+                             "--load-private-key), proving you control "
+                             "the address without moving funds")
+    parser.add_argument("--verify-message", metavar="TEXT",
+                        help="verify a signed message (read-only; "
+                             "needs --signature and --address)")
+    parser.add_argument("--signature", metavar="BASE64",
+                        help="base64 signature for --verify-message")
+    parser.add_argument("--address", metavar="ADDRESS",
+                        help="address that supposedly signed, for "
+                             "--verify-message")
     parser.add_argument("--use-passphrase", action="store_true",
                         help="prompt for an optional BIP 39 passphrase "
                              "(a different passphrase = a different wallet)")
@@ -173,8 +186,27 @@ def main(argv=None) -> int:
         print("Choose either --save-private-key or --load-private-key, not both.",
               file=sys.stderr)
         return 2
+    if args.verify_message is not None:
+        if args.sign_message is not None:
+            print("Choose either --sign-message or --verify-message, not both.",
+                  file=sys.stderr)
+            return 2
+        if not args.signature or not args.address:
+            print("--verify-message needs --signature and --address.",
+                  file=sys.stderr)
+            return 2
+        valid = verify_message(args.address, args.verify_message,
+                               args.signature)
+        print(f"Address: {args.address.strip()}")
+        print(f"Message: {args.verify_message}")
+        print("Signature: VALID" if valid else "Signature: INVALID")
+        return 0 if valid else 1
     standalone = {a.strip() for a in
                   (args.balance, args.receive, args.history, args.utxos) if a}
+    if standalone and args.sign_message is not None:
+        print("--sign-message cannot be combined with "
+              "--balance/--receive/--history/--utxos.", file=sys.stderr)
+        return 2
     if standalone:
         if len(standalone) > 1:
             print("Use one address for --balance/--receive/--history/--utxos.",
@@ -207,6 +239,11 @@ def main(argv=None) -> int:
             return 1
         return 0
     hd_mode = bool(args.new_mnemonic or args.restore_mnemonic or args.load_mnemonic)
+    if args.sign_message is not None and not (hd_mode or args.load_private_key):
+        print("--sign-message needs a key you control: use --load-mnemonic, "
+              "--restore-mnemonic, --new-mnemonic, or --load-private-key.",
+              file=sys.stderr)
+        return 2
     if (args.fees and not hd_mode and not args.load_private_key
             and not args.save_private_key and not args.show_private_key
             and not args.qr and not args.qr_file
@@ -294,6 +331,12 @@ def main(argv=None) -> int:
                         print_utxos(address, testnet=args.testnet)
                     except ValueError as exc:
                         print(f"  UTXO check failed: {exc}", file=sys.stderr)
+                if args.sign_message is not None:
+                    signature = sign_message(
+                        private_key, args.sign_message,
+                        address_type="legacy" if args.legacy else "segwit")
+                    print(f"[{index}] Signed message: {args.sign_message}")
+                    print(f"[{index}] Signature: {signature}")
                 if args.show_private_key:
                     print("WARNING: private key shown below will be in "
                           "terminal history.", file=sys.stderr)
@@ -358,6 +401,13 @@ def main(argv=None) -> int:
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
+    if args.sign_message is not None:
+        if args.legacy:
+            address_type = "legacy" if args.compressed else "legacy-uncompressed"
+        else:
+            address_type = "segwit"
+        print(f"Signed message: {args.sign_message}")
+        print(f"Signature: {sign_message(private_key, args.sign_message, address_type=address_type)}")
     if args.qr or args.qr_file:
         try:
             show_receive_qr(address, amount_btc=args.amount,
