@@ -13,10 +13,12 @@ Modules:
     cli      the command-line interface (main)
 """
 
+from .coinselect import amount_btc_to_sats, select_coins
 from .display import (
     format_sats,
     format_signed_sats,
     print_balance,
+    print_coin_selection,
     print_fees,
     print_history,
     print_utxos,
@@ -64,6 +66,7 @@ from .storage import (
 )
 
 __all__ = [
+    "amount_btc_to_sats",
     "bip21_uri",
     "decrypt_mnemonic",
     "decrypt_private_key",
@@ -93,6 +96,7 @@ __all__ = [
     "parse_address_utxos",
     "parse_recommended_fees",
     "print_balance",
+    "print_coin_selection",
     "print_fees",
     "print_history",
     "print_utxos",
@@ -101,6 +105,7 @@ __all__ = [
     "public_key_to_segwit_address",
     "ripemd160",
     "save_mnemonic",
+    "select_coins",
     "save_private_key",
     "show_receive_qr",
     "sign_message",
