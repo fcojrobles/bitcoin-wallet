@@ -23,6 +23,7 @@ btcwallet/
     signing.py       signed messages (prove address ownership)
     display.py       terminal formatting for balances/history/fees
     cli.py           the command-line interface
+    coinselect.py    coin selection preview for a send
 tests/               one test file per module
 ```
 
@@ -148,6 +149,34 @@ Small UTXOs under 1,000 sats are flagged, because spending one
 adds about 68 vB of fee to a transaction. Data comes from
 mempool.space (`GET /api/address/<address>/utxo`), with the same
 privacy trade-off as the balance check.
+
+## Coin selection preview
+
+Which coins would a send spend? Preview it without signing or
+broadcasting anything:
+
+```bash
+# Preview sending 0.001 BTC from an address (fee rate defaults
+# to the current half-hour recommended rate)
+python bitcoin_wallet.py --coin-select bc1q... --amount 0.001
+
+# At a specific fee rate, counting pending UTXOs too
+python bitcoin_wallet.py --coin-select bc1q... --amount 0.001 \
+    --fee-rate 5 --include-pending
+
+# For your HD addresses
+python bitcoin_wallet.py --load-mnemonic wallet.key \
+    --show-coin-select --amount 0.001
+```
+
+Selection: the smallest single UTXO that covers amount + fee if
+one exists, otherwise largest-first by effective value (value
+minus the ~68 vB fee to spend that input). The preview shows the
+inputs, total in, fee, and change back. Change under the 294-sat
+dust threshold is flagged and folded into the fee instead of
+creating an output worth less than spending it. Pending UTXOs are
+excluded unless `--include-pending`, and UTXOs worth less than
+their spending fee at the chosen rate are skipped with a note.
 
 ## Fee estimator
 

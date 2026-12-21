@@ -18,10 +18,12 @@ import sys
 from .display import (
     format_sats,
     print_balance,
+    print_coin_selection,
     print_fees,
     print_history,
     print_utxos,
 )
+from .coinselect import amount_btc_to_sats
 from .hd import (
     derive_hd_private_key,
     generate_mnemonic,
@@ -116,6 +118,18 @@ def main(argv=None) -> int:
                         help="also list the UTXOs of the address(es) "
                              "shown (via mempool.space; reveals the "
                              "address to it)")
+    parser.add_argument("--coin-select", metavar="ADDRESS",
+                        help="preview which UTXOs a send from ADDRESS "
+                             "would spend (read-only; needs --amount, "
+                             "optional --fee-rate)")
+    parser.add_argument("--show-coin-select", action="store_true",
+                        help="also preview coin selection for the "
+                             "address(es) shown (needs --amount)")
+    parser.add_argument("--fee-rate", type=float, metavar="SAT_VB",
+                        help="fee rate in sat/vB for coin selection "
+                             "(default: half-hour recommended rate)")
+    parser.add_argument("--include-pending", action="store_true",
+                        help="count pending UTXOs in coin selection")
     parser.add_argument("--fees", action="store_true",
                         help="show recommended fee rates from mempool.space "
                              "with the estimated cost of a typical send")
@@ -137,7 +151,7 @@ def main(argv=None) -> int:
                         help="also save the receive QR code as a .png or .svg file "
                              "(with --count > 1, -<index> is added to the name)")
     parser.add_argument("--amount", metavar="BTC",
-                        help="requested amount in BTC for the QR code, e.g. 0.001")
+                        help="amount in BTC, e.g. 0.001 (QR request or coin selection)")
     parser.add_argument("--label", metavar="TEXT",
                         help="label for the QR payment request")
     parser.add_argument("--message", metavar="TEXT",
@@ -169,6 +183,14 @@ def main(argv=None) -> int:
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
+    if (args.coin_select or args.show_coin_select) and args.amount is None:
+        print("Error: coin selection needs --amount BTC, e.g. --amount 0.001",
+              file=sys.stderr)
+        return 2
+    if args.fee_rate is not None and not (0 < args.fee_rate <= 1000):
+        print("Error: --fee-rate must be between 0 and 1000 sat/vB",
+              file=sys.stderr)
+        return 2
     if not (1 <= args.inputs <= 100) or not (1 <= args.outputs <= 100):
         print("Error: --inputs and --outputs must be between 1 and 100",
               file=sys.stderr)
@@ -202,18 +224,22 @@ def main(argv=None) -> int:
         print("Signature: VALID" if valid else "Signature: INVALID")
         return 0 if valid else 1
     standalone = {a.strip() for a in
-                  (args.balance, args.receive, args.history, args.utxos) if a}
+                  (args.balance, args.receive, args.history, args.utxos,
+                   args.coin_select) if a}
     if standalone and args.sign_message is not None:
         print("--sign-message cannot be combined with "
-              "--balance/--receive/--history/--utxos.", file=sys.stderr)
+              "--balance/--receive/--history/--utxos/--coin-select.",
+              file=sys.stderr)
         return 2
     if standalone:
         if len(standalone) > 1:
-            print("Use one address for --balance/--receive/--history/--utxos.",
+            print("Use one address for --balance/--receive/--history/--utxos/"
+                  "--coin-select.",
                   file=sys.stderr)
             return 2
         if args.save_private_key or args.load_private_key or args.save_mnemonic:
-            print("--balance/--receive/--history/--utxos are read-only and cannot be "
+            print("--balance/--receive/--history/--utxos/--coin-select are read-only "
+                  "and cannot be "
                   "combined with saving/loading keys.", file=sys.stderr)
             return 2
         address = standalone.pop()
@@ -227,6 +253,12 @@ def main(argv=None) -> int:
                               limit=args.history_limit)
             if args.utxos or args.show_utxos:
                 print_utxos(address, testnet=True if args.testnet else None)
+            if args.coin_select or args.show_coin_select:
+                print_coin_selection(
+                    address, amount_btc_to_sats(args.amount),
+                    fee_rate=args.fee_rate,
+                    testnet=True if args.testnet else None,
+                    include_pending=args.include_pending)
             if args.fees:
                 print_fees(testnet=args.testnet, vbytes=args.vbytes,
                            inputs=args.inputs, outputs=args.outputs)
@@ -248,7 +280,7 @@ def main(argv=None) -> int:
             and not args.save_private_key and not args.show_private_key
             and not args.qr and not args.qr_file
             and not args.check_balance and not args.show_history
-            and not args.show_utxos):
+            and not args.show_utxos and not args.show_coin_select):
         try:
             print_fees(testnet=args.testnet, vbytes=args.vbytes,
                        inputs=args.inputs, outputs=args.outputs)
@@ -331,6 +363,15 @@ def main(argv=None) -> int:
                         print_utxos(address, testnet=args.testnet)
                     except ValueError as exc:
                         print(f"  UTXO check failed: {exc}", file=sys.stderr)
+                if args.show_coin_select:
+                    try:
+                        print_coin_selection(
+                            address, amount_btc_to_sats(args.amount),
+                            fee_rate=args.fee_rate, testnet=args.testnet,
+                            include_pending=args.include_pending)
+                    except ValueError as exc:
+                        print(f"  Coin selection failed: {exc}",
+                              file=sys.stderr)
                 if args.sign_message is not None:
                     signature = sign_message(
                         private_key, args.sign_message,
@@ -398,6 +439,15 @@ def main(argv=None) -> int:
     if args.show_utxos:
         try:
             print_utxos(address, testnet=args.testnet)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    if args.show_coin_select:
+        try:
+            print_coin_selection(
+                address, amount_btc_to_sats(args.amount),
+                fee_rate=args.fee_rate, testnet=args.testnet,
+                include_pending=args.include_pending)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1

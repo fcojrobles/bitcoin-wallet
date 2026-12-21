@@ -1,7 +1,9 @@
-"""Terminal formatting for balances, history, UTXOs, and fees."""
+"""Terminal formatting for balances, history, UTXOs, fees,
+and coin selection previews."""
 
 from datetime import datetime, timezone
 
+from .coinselect import select_coins
 from .mempool import (
     estimate_fee_sats,
     estimate_tx_vbytes,
@@ -122,3 +124,39 @@ def print_utxos(address: str, testnet=None, limit: int = 50) -> list:
     if len(rows) > limit:
         print(f"  ... and {len(rows) - limit} smaller UTXO(s) not shown")
     return rows
+
+
+def print_coin_selection(address: str, amount_sats: int, fee_rate=None,
+                         testnet=None, include_pending: bool = False) -> dict:
+    """Preview which UTXOs a send of amount_sats would spend.
+
+    Planning only: nothing is signed or broadcast. Without an
+    explicit fee_rate, the current half-hour recommended rate is used.
+    """
+    if fee_rate is None:
+        fees = fetch_recommended_fees(testnet=bool(testnet))
+        fee_rate = fees["half_hour"]
+        rate_note = "half-hour recommended"
+    else:
+        rate_note = "given"
+    utxos = fetch_address_utxos(address, testnet=testnet)
+    result = select_coins(utxos, amount_sats, fee_rate,
+                          include_pending=include_pending)
+    print(f"  Coin selection preview for sending "
+          f"{format_sats(amount_sats)} at {fee_rate:g} sat/vB ({rate_note}):")
+    for utxo in result["selected"]:
+        txid = utxo["txid"]
+        short = f"{txid[:8]}...{txid[-6:]}" if len(txid) > 16 else txid
+        state = "confirmed" if utxo["confirmed"] else "pending"
+        print(f"    spend {format_sats(utxo['value_sats'])}  "
+              f"{short}:{utxo['vout']}  {state}")
+    print(f"  Total in: {format_sats(result['total_in_sats'])} "
+          f"({len(result['selected'])} input(s), {result['vbytes']} vB)")
+    print(f"  Fee: {format_sats(result['fee_sats'])}")
+    if result["change_sats"]:
+        print(f"  Change back: {format_sats(result['change_sats'])}")
+    else:
+        print("  Change back: none")
+    for warning in result["warnings"]:
+        print(f"  Note: {warning}")
+    return result
